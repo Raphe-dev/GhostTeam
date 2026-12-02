@@ -1,0 +1,39 @@
+[package]
+name = "ghostteam"
+version = "0.1.0"
+description = "A friendly crew of ghost bots for Claude Code, local and open source"
+license = "GPL-3.0-or-later"
+edition = "2021"
+default-run = "ghostteam"
+
+[lib]
+name = "ghostteam_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+portable-pty = "0.9"
+tiny_http = "0.12"
+uuid = { version = "1", features = ["v4"] }
+dirs = "6"
+chrono = { version = "0.4", features = ["serde"] }
+anyhow = "1"
+parking_lot = "0.12"
+walkdir = "2"
+notify = "8"
+rayon = "1"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
