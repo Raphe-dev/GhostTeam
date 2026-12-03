@@ -381,3 +381,24 @@ h2 { font-size: clamp(32px, 4.4vw, 50px); line-height: 1.08; letter-spacing: -.0
   .js .reveal { opacity: 1; transform: none; }
   html { scroll-behavior: auto; }
 }
+
+/* ── "Chat about this" demo (Diff section) ── */
+.askdemo { position: relative; margin-top: 28px; padding-bottom: 64px; }
+.ad-code { font: 13px/1.9 var(--mono); color: var(--fg-2); background: #1a1c21; border: 1px solid var(--line-2); border-radius: 14px; padding: 12px 0; overflow: hidden; }
+.ad-code > div { padding: 0 16px; white-space: nowrap; }
+.ad-code .ln { display: inline-block; width: 28px; color: #5c6370; user-select: none; }
+.ad-code .k { color: var(--purple); }
+.ad-code .s { color: var(--green); }
+.ad-code .sel { background: rgba(97,175,239,.18); box-shadow: inset 2px 0 0 var(--blue); }
+.ad-pop {
+  position: absolute; left: 44px; right: 8%; top: 118px; padding: 12px 14px; border-radius: 14px;
+  background: rgba(40,44,52,.92); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--line-2); box-shadow: 0 20px 50px -14px rgba(0,0,0,.75);
+}
+.ad-ref { font: 11.5px var(--mono); color: var(--muted); }
+.ad-input { margin-top: 8px; padding: 8px 10px; border-radius: 9px; background: rgba(0,0,0,.25); border: 1px solid var(--line); font-size: 13.5px; color: var(--fg); display: flex; align-items: center; min-height: 36px; }
+.ad-input .caret { margin-left: 2px; height: 16px; }
+.ad-row { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; font-size: 12px; }
+.ad-link { color: var(--muted); }
+.ad-send { color: #fff; font-weight: 600; padding: 4px 10px; border-radius: 8px; background: linear-gradient(100deg, #b768d6, #6a9cf0); }
+@media (max-width: 640px) { .ad-pop { left: 12px; right: 12px; } }

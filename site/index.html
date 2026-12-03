@@ -207,9 +207,23 @@
         <ul class="ticks">
           <li><b>Diff or Code</b>: classic red &amp; green, or the whole file with syntax colours and change bars.</li>
           <li><b>Attribution</b> on every file: a bot's face, ✳ for another Claude Code session, ✍️ for you.</li>
+          <li><b>Chat about this</b>: select a few lines and tell the bot what to change. It gets the file, the lines and the code with your message.</li>
           <li><b>Stage, discard and commit</b> without leaving the app, with a suggested message.</li>
           <li><b>Open with IDE</b>: WebStorm, Cursor, VS Code, Zed, Xcode…</li>
         </ul>
+        <div class="askdemo" aria-hidden="true">
+          <div class="ad-code">
+            <div><span class="ln">12</span><span class="k">const</span> saved = localStorage.getItem(<span class="s">'theme'</span>)</div>
+            <div class="sel"><span class="ln">13</span><span class="k">if</span> (saved) applyTheme(saved)</div>
+            <div class="sel"><span class="ln">14</span><span class="k">else</span> applyTheme(<span class="s">'light'</span>)</div>
+            <div><span class="ln">15</span>media.addEventListener(<span class="s">'change'</span>, sync)</div>
+          </div>
+          <div class="ad-pop">
+            <div class="ad-ref">src/theme.ts, lines 13–14</div>
+            <div class="ad-input"><span class="typed2">Fall back to the OS setting instead of light</span><span class="caret"></span></div>
+            <div class="ad-row"><span class="ad-link">Add to message</span><span class="ad-send">Send ↵</span></div>
+          </div>
+        </div>
       </div>
       <figure class="shot reveal">
         <div class="window"><div class="window-bar"><i></i><i></i><i></i><span>Diff</span></div>

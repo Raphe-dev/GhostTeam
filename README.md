@@ -75,6 +75,7 @@ Point a bot at a git repo and the **Diff** tab follows its changes live, laid ou
 - **Changed files on the left** as a folder tree, with lines added and removed for each file. Stack the list above the code instead if your panel is narrow.
 - **Diff or Code.** *Diff* shows the classic red and green. *Code* shows the whole file with syntax colours: added lines get a green bar, and a red notch marks where lines were removed.
 - **Who changed what?** Each file shows *who* touched it: a bot's face, ✳ for another Claude Code session, ✍️ for you (or a formatter, or a script).
+- **Chat about this:** select a few lines (in *Diff* or *Code*) and a **💬 Chat about this** button appears. Type what should change and hit Enter. The bot gets the file, the line numbers and the exact code with your message, so there's no copy-pasting and no "which file?". **Add to message** drops the code into the chat box instead, so you can write more or quote several places.
 - **Stage, discard and commit** without leaving the app. The commit message is suggested from the bot's last reply.
 - **Open with IDE:** WebStorm, Cursor, VS Code, Zed, Xcode… whatever you have installed.
 
