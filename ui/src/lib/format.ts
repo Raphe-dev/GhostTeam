@@ -40,10 +40,10 @@ export function modelShort(m?: string | null): string {
 }
 
 export const STATUS_LABEL: Record<string, string> = {
-  stopped: 'Offline', starting: 'Starting', idle: 'Ready', working: 'Working', needs_you: 'Needs you',
+  stopped: 'Offline', starting: 'Starting', idle: 'Ready', working: 'Working', needs_you: 'Needs you', limited: 'Usage limit',
 }
 export const STATUS_COLOR: Record<string, string> = {
-  stopped: '#5c6370', starting: '#61afef', idle: '#98c379', working: '#c678dd', needs_you: '#e5c07b',
+  stopped: '#5c6370', starting: '#61afef', idle: '#98c379', working: '#c678dd', needs_you: '#e5c07b', limited: '#d19a66',
 }
 
 // Rotating verbs for the thinking indicator ✨

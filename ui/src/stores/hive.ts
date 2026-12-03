@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Terminal } from '@xterm/xterm'
 import { parseUsageScreen } from '@/lib/usageScreen'
-import { api, type Approval, type ContextWindow, type Team, type Bot, type BotStatus, type FeedItem, type Prompt, type Report, type SessionInfo , type Usage } from '@/lib/api'
+import { api, type Approval, type ContextWindow, type Team, type Bot, type BotStatus, type FeedItem, type Prompt, type Report, type SessionInfo , type Usage, type LimitHit } from '@/lib/api'
 import { Transcript } from '@/lib/transcript'
 import { ensureTerminal, writeTerminal, retheme } from './terminals'
 
@@ -29,6 +29,9 @@ export const useHive = defineStore('hive', () => {
   const vaultTick = ref(0)
   const theme = ref<'dark' | 'light'>((localStorage.getItem('hive.theme') as any) ?? 'dark')
   const paletteOpen = ref(false)
+  // asks the sidebar to open the new-bot editor / the new-team field (e.g. from the Orchestrator's intro)
+  const newBotTick = ref(0)
+  const newTeamTick = ref(0)
   // permission requests / questions waiting for an answer in the chat
   const prompts = reactive<Record<string, Prompt[]>>({})
   // plan limits + live session stats, from Claude Code's status line
@@ -91,6 +94,11 @@ export const useHive = defineStore('hive', () => {
 
   const botById = (id: string) => bots.value.find(b => b.id === id)
   const statusOf = (id: string) => statuses[id]?.status ?? (sessions[id]?.alive ? 'idle' : 'stopped')
+  /** What to show for a bot: the Orchestrator is always around, so it reads "idle" rather than offline when its session isn't running. */
+  const shownStatus = (id: string) => {
+    const s = statusOf(id)
+    return s === 'stopped' && botById(id)?.profile.orchestrator ? 'idle' : s
+  }
   const pendingApprovals = computed(() => approvals.value.filter(a => a.status === 'pending'))
   const working = computed(() => bots.value.filter(b => statusOf(b.id) === 'working'))
   const needsYou = computed(() => bots.value.filter(b => statusOf(b.id) === 'needs_you'))
@@ -192,6 +200,11 @@ export const useHive = defineStore('hive', () => {
     })
     await listen<Prompt>('prompt', e => addPrompt(e.payload))
     await listen<Usage>('usage', e => (usage.value = e.payload))
+    await listen<LimitHit & { cleared?: boolean }>('limit', e => {
+      if (e.payload.cleared) delete limits[e.payload.bot]
+      else limits[e.payload.bot] = e.payload
+    })
+    api.limitsState().then(([on, hits]) => { autoContinue.value = on; for (const h of hits) limits[h.bot] = h }).catch(() => {})
     api.usageState().then(u => (usage.value = u)).catch(() => {})
     await listen<{ id: string; bot: string }>('prompt-done', e => dropPrompt(e.payload.id, e.payload.bot))
     await listen('bots-changed', () => refreshBots())
@@ -330,6 +343,43 @@ Don't start new work. When both are saved, reply with one short line.`
   async function switchSession(id: string, session: string) { await restart(id, { session }) }
   async function compactSession(id: string) { if (sessions[id]?.alive && statusOf(id) === 'idle') await send(id, '/compact') }
 
+  // ── Stop that always gets through ──
+  // Claude Code normally stops on Esc, but not always (e.g. while its request is stalled at a usage limit):
+  // try again, then Ctrl-C, then offer to end the session (the conversation is kept and resumes on the next message).
+  // ── usage limits: the bot stops at the limit, and carries on when it resets (unless turned off) ──
+  const limits = reactive<Record<string, LimitHit>>({})
+  const autoContinue = ref(true)
+  async function setAutoContinue(on: boolean) {
+    autoContinue.value = on
+    await api.setAutoContinue(on).catch(() => {})
+  }
+
+  const stuck = reactive<Record<string, boolean>>({})
+  const stopping = reactive<Record<string, boolean>>({})
+  async function interrupt(id: string) {
+    if (stopping[id]) return
+    stopping[id] = true
+    stuck[id] = false
+    const key = (d: string) => api.writePty(id, d).catch(() => {})
+    const still = () => statusOf(id) === 'working' && !!sessions[id]?.alive
+    try {
+      await key('\x1b')
+      for (const [wait, k] of [[1500, '\x1b'], [2500, '\x03']] as const) {
+        await new Promise(r => setTimeout(r, wait))
+        if (!still()) return
+        await key(k)
+      }
+      await new Promise(r => setTimeout(r, 4000))
+      if (still()) stuck[id] = true
+    } finally { stopping[id] = false }
+  }
+  /** Ends the session process: the last resort when it won't stop. */
+  async function forceStop(id: string) {
+    stuck[id] = false
+    await api.killSession(id).catch(() => {})
+    statuses[id] = { ...(statuses[id] ?? { bot: id, since: Date.now() }), status: 'stopped', since: Date.now(), detail: null, tool: null } as BotStatus
+  }
+
   async function send(id: string, text: string) {
     if (!text.startsWith('/')) (outbox[id] ??= []).push({ text, ts: Date.now() })
     if (!sessions[id]?.alive) await start(id, { prompt: text })
@@ -338,12 +388,13 @@ Don't start new work. When both are saved, reply with one short line.`
   }
 
   return {
+    stuck, stopping, interrupt, forceStop, limits, autoContinue, setAutoContinue,
     ready, vault, claudeBin, ntfyTopic, platform, bots, statuses, sessions, approvals, feed, reports, hookEvents,
-    transcriptTick, vaultTick, theme, paletteOpen, celebrating, celebrate,
+    transcriptTick, vaultTick, theme, paletteOpen, newBotTick, newTeamTick, celebrating, celebrate,
     teams, teamOf, createTeam, renameTeam, deleteTeam, setBotTeam,
     ctxWindows, checkWindow, windowFor,
     freshFlow, saveAndStartFresh, startFresh, switchSession, compactSession,
-    botById, statusOf, pendingApprovals, working, needsYou, anyWorking, orchestrator,
+    botById, statusOf, shownStatus, pendingApprovals, working, needsYou, anyWorking, orchestrator,
     transcript, loadTranscript, refreshBots, refreshReports, init, openVault, start, send, toggleTheme, unread, unreadTotal, markRead, setViewing, prompts, dropPrompt, usage, checkingUsage, checkUsage, outbox, saveProfile, setOption, setFolder, pending,
   }
 })

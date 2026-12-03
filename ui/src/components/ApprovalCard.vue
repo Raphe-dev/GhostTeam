@@ -38,7 +38,7 @@ async function resolve(approve: boolean) {
       <div class="px-4 py-3">
         <textarea v-if="editing" v-model="body" rows="8" class="input font-mono !text-[12px] resize-y" />
         <div v-else class="max-h-56 overflow-y-auto rounded-lg bg-panel-2 border border-line p-3">
-          <div v-if="a.kind === 'create_bot'" class="text-[12px] text-fg-2 mb-2">Role: {{ a.extra?.role }} · Model: {{ a.extra?.model ?? 'sonnet' }}</div>
+          <div v-if="a.kind === 'create_bot'" class="text-[12px] text-fg-2 mb-2">Role: {{ a.extra?.role }} · Model: {{ a.extra?.model ?? 'sonnet' }}<template v-if="a.extra?.team"> · Team: {{ a.extra.team }}</template></div>
           <MarkdownView :source="a.body" />
         </div>
         <div v-if="err" class="mt-2 text-bad text-[12px]">{{ err }}</div>

@@ -16,6 +16,15 @@ pub struct Config {
     pub vault: Option<String>,
     #[serde(default)]
     pub ntfy_topic: Option<String>,
+    /// The `claude` binary picked in onboarding when several are installed (else the first on PATH).
+    #[serde(default)]
+    pub claude_bin: Option<String>,
+    /// The Claude Code profile (config folder) bots use; unset = the default `~/.claude`.
+    #[serde(default)]
+    pub claude_config_dir: Option<String>,
+    /// carry on by itself when a usage limit resets (unset = on)
+    #[serde(default)]
+    pub auto_continue: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,7 +94,7 @@ pub struct Hive {
     /// per-bot tokens (token → bot): the receiver derives *who* is calling from the token, not the body
     pub bot_tokens: Mutex<HashMap<String, String>>,
     pub env_path: String,
-    pub claude_bin: Option<String>,
+    pub claude_bin: RwLock<Option<String>>,
     pub prompts: Mutex<Vec<(Prompt, std::sync::mpsc::Sender<serde_json::Value>)>>,
     /// plan limits + per-bot session stats, as reported by Claude Code's status line
     pub usage: Mutex<crate::usage::Usage>,
@@ -168,8 +177,15 @@ impl Hive {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        if let Some(d) = config.claude_config_dir.as_deref().filter(|d| std::path::Path::new(d).is_dir()) {
+            crate::env::set_claude_home(Some(d.into()));
+        }
         let env_path = crate::env::login_path();
-        let claude_bin = crate::env::find_claude(&env_path);
+        let claude_bin = config
+            .claude_bin
+            .clone()
+            .filter(|p| std::path::Path::new(p).is_file())
+            .or_else(|| crate::env::find_claude(&env_path));
         let hive = Hive {
             app,
             config: RwLock::new(config),
@@ -182,7 +198,7 @@ impl Hive {
             usage: Mutex::new(crate::usage::Usage::default()),
             bot_tokens: Mutex::new(HashMap::new()),
             env_path,
-            claude_bin,
+            claude_bin: RwLock::new(claude_bin),
             prompts: Mutex::new(Vec::new()),
         };
         hive.load_feed();
@@ -211,6 +227,11 @@ impl Hive {
     }
 
     pub fn set_status(&self, bot: &str, status: &str, detail: Option<String>, tool: Option<String>) {
+        // a turn that ended on a usage limit stays "limited" (its Stop hook says idle)
+        let (status, detail) = match crate::limits::text_of(bot) {
+            Some(t) if status == "idle" => ("limited", Some(t)),
+            _ => (status, detail),
+        };
         let mut map = self.status.lock();
         let prev = map.get(bot).cloned();
         let since = match &prev {

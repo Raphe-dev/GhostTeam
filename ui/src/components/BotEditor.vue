@@ -6,7 +6,7 @@ import BotCharacter from './BotCharacter.vue'
 import { ACCESSORIES, BODY_PICKER, BOT_COLORS, EYES, MOODS, normalizeLook, randomLook, type Look, type Mood } from '@/lib/character'
 
 const props = defineProps<{ bot?: Bot | null }>()
-const emit = defineEmits<{ (e: 'close'): void; (e: 'saved', b: Bot): void }>()
+const emit = defineEmits<{ (e: 'close'): void; (e: 'saved', b: Bot): void; (e: 'deleted'): void }>()
 const isNew = computed(() => !props.bot)
 
 const p = reactive<BotProfile>(props.bot ? JSON.parse(JSON.stringify(props.bot.profile)) : {
@@ -58,6 +58,13 @@ async function pickFolder() {
   const d = await open({ directory: true, multiple: false })
   if (typeof d === 'string') p.cwd = d
 }
+// delete = move to Archive/Bots/ (two clicks; the Orchestrator can't be deleted)
+const confirmDelete = ref(false)
+async function remove() {
+  if (!confirmDelete.value) { confirmDelete.value = true; setTimeout(() => (confirmDelete.value = false), 4000); return }
+  busy.value = true; err.value = ''
+  try { await api.deleteBot(props.bot!.id); emit('deleted'); emit('close') } catch (e) { err.value = String(e); busy.value = false; confirmDelete.value = false }
+}
 async function save() {
   err.value = ''
   if (!p.name.trim()) { err.value = 'Give your bot a name'; tab.value = 'brain'; return }
@@ -85,7 +92,11 @@ async function save() {
           <BotCharacter ref="stage" :look="look" :color="p.color" :size="190" :mood="mood" />
         </div>
         <div class="mt-5 text-center relative">
-          <div class="text-[18px] font-semibold tracking-tight">{{ p.name || 'Unnamed bot' }} <span class="text-[15px]">{{ p.avatar }}</span></div>
+          <div class="flex items-center justify-center gap-1.5">
+            <input v-model="p.name" class="name-edit text-[18px] font-semibold tracking-tight" placeholder="Unnamed bot" maxlength="40"
+                   :size="Math.max(6, (p.name || 'Unnamed bot').length)" title="Click to rename" />
+            <span class="text-[15px]">{{ p.avatar }}</span>
+          </div>
           <div class="text-[12px] text-muted max-w-[280px] truncate">{{ p.role || 'What does it do?' }}</div>
         </div>
         <div class="mt-5 flex flex-wrap justify-center gap-1.5 px-6 relative">
@@ -140,7 +151,9 @@ async function save() {
           </template>
 
           <div v-else class="grid grid-cols-2 gap-4">
-            <label class="space-y-1"><span class="label">Name</span><input v-model="p.name" class="input" :disabled="!isNew" placeholder="e.g. Pixel" /></label>
+            <label class="space-y-1"><span class="label">Name</span><input v-model="p.name" class="input" placeholder="e.g. Pixel" />
+              <span v-if="!isNew && p.name.trim() && p.name.trim() !== bot!.id" class="block text-[11px] text-muted">Display name only. Its folder stays <span class="font-mono">Bots/{{ bot!.id }}/</span>, so memory and sessions are untouched.</span>
+            </label>
             <label class="space-y-1"><span class="label">Role</span><input v-model="p.role" class="input" placeholder="One line: what it does" /></label>
             <label class="space-y-1"><span class="label">Model</span>
               <select v-model="p.model" class="input"><option v-for="m in ['default', 'opus', 'sonnet', 'haiku', 'fable']" :key="m" :value="m">{{ m }}</option></select>
@@ -170,8 +183,13 @@ async function save() {
         </div>
 
         <div class="flex items-center gap-2 px-5 py-3 border-t border-line">
+          <button v-if="!isNew && !bot?.profile.orchestrator" class="btn btn-ghost btn-danger !px-2" :disabled="busy"
+                  :title="`Stops ${p.name} and moves its folder (memory, reports) to Archive/Bots/`" @click="remove">
+            🗑 {{ confirmDelete ? 'Click again to delete' : 'Delete bot' }}
+          </button>
           <span v-if="err" class="text-bad text-[12px]">{{ err }}</span>
-          <span v-else class="text-[11.5px] text-muted">Saved as Markdown in <span class="font-mono">Bots/{{ p.name || '…' }}/Bot.md</span></span>
+          <span v-else-if="confirmDelete" class="text-[11.5px] text-muted">Its memory and reports move to <span class="font-mono">Archive/Bots/</span>.</span>
+          <span v-else class="text-[11.5px] text-muted">Saved as Markdown in <span class="font-mono">Bots/{{ isNew ? (p.name || '…') : bot!.id }}/Bot.md</span></span>
           <div class="flex-1" />
           <button class="btn btn-ghost" @click="emit('close')">Cancel</button>
           <button class="btn btn-primary" :disabled="busy" @click="save">{{ isNew ? '✨ Bring to life' : 'Save' }}</button>
@@ -211,5 +229,12 @@ async function save() {
 }
 .hscroll .opt { flex: none; width: 92px; scroll-snap-align: start; }
 .hscroll .opt.sm { width: 74px; padding: 8px 4px 6px; }
+.name-edit {
+  background: transparent; text-align: center; border-radius: 8px; padding: 1px 6px; color: var(--hv-fg);
+  border: 1px dashed transparent; outline: none; transition: border-color .15s, background .15s;
+}
+.name-edit:hover { border-color: var(--hv-line-2); }
+.name-edit:focus { border-color: var(--hv-accent); background: color-mix(in srgb, var(--hv-panel-2) 70%, transparent); }
+.name-edit::placeholder { color: var(--hv-fg-2); }
 .opt.on { border-color: var(--hv-accent); background: color-mix(in srgb, var(--hv-accent) 12%, var(--hv-panel-2)); color: var(--hv-fg); }
 </style>

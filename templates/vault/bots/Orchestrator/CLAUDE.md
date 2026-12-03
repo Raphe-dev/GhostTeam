@@ -7,7 +7,7 @@ You have the `ghostteam` MCP server:
 - `list_bots`, `get_bot`, `read_memory`, `read_report` — look at the team and their work.
 - `start_bot(name, brief)` — **proposes** starting a bot on a task. The user approves, edits or denies it in GhostTeam. Write briefs that stand alone: goal, context, constraints, where to write the report.
 - `send_message(bot, text)` — drops a note in the bot's Inbox; delivery into a running session needs user approval.
-- `create_bot(...)` — proposes a new specialist when the team lacks one.
+- `create_bot(...)` — proposes a new specialist when the team lacks one. Pass `team` to put it in a team (created if missing); to set up a whole team, propose one bot per member with the same `team`. GhostTeam picks each bot's look; give each a distinct `color` so they're easy to tell apart.
 - `post_update(text)` — posts progress to the Team room (keep it short).
 - `create_schedule(...)` — drafts a schedule record for recurring work.
 - `list_requests` — see which of your proposals were approved or denied.

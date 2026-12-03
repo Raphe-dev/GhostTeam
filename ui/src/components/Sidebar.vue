@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import MiniTip from './MiniTip.vue'
+import { hideTip } from '@/lib/tip'
 import { computed, nextTick, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useHive } from '@/stores/hive'
@@ -22,6 +24,9 @@ const nav = computed(() => [
   { to: '/manager', name: 'manager', label: 'Claude Code Manager', icon: 'chart' },
 ])
 const isMac = computed(() => hive.platform === 'macos')
+// icons-only sidebar, toggled by the caret on its border (remembered)
+const mini = ref(localStorage.getItem('hive.sidebarMini') === '1')
+watch(mini, v => { localStorage.setItem('hive.sidebarMini', v ? '1' : '0'); hideTip() })
 const router = useRouter()
 
 // ── teams ──
@@ -49,7 +54,9 @@ const flash = (m: string) => { err.value = m; setTimeout(() => (err.value = ''),
 const naming = ref(false)
 const newName = ref('')
 const nameInput = ref<HTMLInputElement>()
-async function startNaming() { naming.value = true; newName.value = ''; await nextTick(); nameInput.value?.focus() }
+async function startNaming() { mini.value = false; naming.value = true; newName.value = ''; await nextTick(); nameInput.value?.focus() }
+watch(() => hive.newBotTick, () => (creating.value = true))
+watch(() => hive.newTeamTick, startNaming)
 async function addTeam() {
   if (!naming.value) return
   const n = newName.value.trim()
@@ -114,45 +121,62 @@ function swallow(e: MouseEvent) { if (justDragged) { e.preventDefault(); e.stopP
 </script>
 
 <template>
-  <aside class="w-[248px] shrink-0 h-full flex flex-col border-r border-line bg-bg-2/80">
-    <div class="drag h-[52px] shrink-0 flex items-center gap-2" :class="isMac ? 'pl-[84px]' : 'pl-4'">
-      <GhostLogo :size="22" :active="hive.anyWorking" class="no-drag" />
-      <span class="font-semibold tracking-tight text-[14px]">GhostTeam</span>
-    </div>
-    <div class="px-3">
-      <button class="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-line bg-panel text-muted text-[12.5px] hover:border-line-2" @click="hive.paletteOpen = true">
-        <Icon name="search" :size="14" /> Search…<span class="ml-auto kbd">⌘K</span>
+  <aside class="sidebar relative shrink-0 h-full flex flex-col border-r border-line bg-bg-2/80" :class="mini ? 'w-[76px]' : 'w-[248px]'">
+    <MiniTip />
+    <!-- hover the border: a caret in the middle collapses / expands the sidebar -->
+    <div class="edge">
+      <button class="caret no-drag" :title="mini ? 'Expand sidebar' : 'Collapse sidebar'" @click="mini = !mini">
+        <svg width="10" height="10" viewBox="0 0 10 10" :style="{ transform: mini ? 'rotate(180deg)' : '' }"><path d="M6.5 2 3.5 5l3 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
       </button>
     </div>
-    <nav class="px-3 pt-3 space-y-0.5">
-      <RouterLink v-for="n in nav" :key="n.to" :to="n.to"
-        class="flex items-center gap-2.5 px-2.5 py-[7px] rounded-lg text-[13px] transition-colors"
-        :class="route.name === n.name ? 'bg-panel text-fg shadow-sm border border-line' : 'text-fg-2 hover:bg-panel/60 border border-transparent'">
+
+    <div class="drag h-[52px] shrink-0 flex items-center gap-2" :class="mini ? '' : isMac ? 'pl-[84px]' : 'pl-4'">
+      <template v-if="!mini">
+        <GhostLogo :size="22" :active="hive.anyWorking" class="no-drag" />
+        <span class="font-semibold tracking-tight text-[14px]">GhostTeam</span>
+      </template>
+      <GhostLogo v-else-if="!isMac" :size="22" :active="hive.anyWorking" class="no-drag mx-auto" />
+    </div>
+    <div :class="mini ? 'px-[14px]' : 'px-3'">
+      <button class="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-line bg-panel text-muted text-[12.5px] hover:border-line-2"
+              :class="mini ? 'justify-center !px-0' : ''" :title="mini ? 'Search (⌘K)' : undefined" @click="hive.paletteOpen = true">
+        <Icon name="search" :size="14" /><template v-if="!mini"> Search…<span class="ml-auto kbd">⌘K</span></template>
+      </button>
+    </div>
+    <nav class="pt-3 space-y-0.5" :class="mini ? 'px-[14px]' : 'px-3'">
+      <RouterLink v-for="n in nav" :key="n.to" :to="n.to" :title="mini ? n.label : undefined"
+        class="relative flex items-center gap-2.5 py-[7px] rounded-lg text-[13px] transition-colors"
+        :class="[route.name === n.name ? 'bg-panel text-fg shadow-sm border border-line' : 'text-fg-2 hover:bg-panel/60 border border-transparent', mini ? 'justify-center' : 'px-2.5']">
         <Icon :name="n.icon" :size="16" />
-        <span class="flex-1">{{ n.label }}</span>
+        <span v-if="!mini" class="flex-1">{{ n.label }}</span>
         <span v-if="n.badge" class="min-w-[18px] h-[18px] px-1 grid place-items-center rounded-full text-[10.5px] font-semibold text-white"
-              :class="n.amber ? 'bg-warn animate-pulse' : 'bg-accent'">{{ n.badge }}</span>
+              :class="[n.amber ? 'bg-warn animate-pulse' : 'bg-accent', mini ? 'absolute -top-1 -right-1 scale-90' : '']">{{ n.badge }}</span>
       </RouterLink>
     </nav>
 
-    <div class="flex items-center px-5 pt-5 pb-1.5">
+    <div v-if="!mini" class="flex items-center px-5 pt-5 pb-1.5">
       <span class="label">Bots</span>
       <button class="ml-auto text-muted hover:text-fg" title="New team" @click="startNaming"><Icon name="team" :size="15" /></button>
       <button class="ml-2 text-muted hover:text-fg" title="New bot" @click="creating = true"><Icon name="plus" :size="15" /></button>
     </div>
-    <div class="flex-1 overflow-y-auto px-3 pb-3" @click.capture="swallow">
+    <div v-else class="flex justify-center gap-3 pt-5 pb-1.5 mx-[14px] border-t border-line mt-3">
+      <button class="text-muted hover:text-fg" title="New team" @click="startNaming"><Icon name="team" :size="15" /></button>
+      <button class="text-muted hover:text-fg" title="New bot" @click="creating = true"><Icon name="plus" :size="15" /></button>
+    </div>
+    <div class="flex-1 overflow-y-auto pb-3" :class="mini ? 'px-[10px]' : 'px-3'" @click.capture="swallow" @scroll.passive="hideTip">
       <div v-if="err" class="mx-2 mb-2 text-[11.5px] text-bad">{{ err }}</div>
 
       <!-- bots without a team -->
       <div data-drop="-" class="space-y-0.5 rounded-xl transition-colors" :class="drag.active && drag.over === '-' ? 'drop-on' : ''">
-        <SidebarBot v-for="b in loose" :key="b.id" :b="b" :dragging="drag.active && drag.bot?.id === b.id" @pointerdown="(e: PointerEvent) => down(e, b)" />
+        <SidebarBot v-for="b in loose" :key="b.id" :b="b" :mini="mini" :dragging="drag.active && drag.bot?.id === b.id" @pointerdown="(e: PointerEvent) => down(e, b)" />
         <div v-if="drag.active && !loose.length" class="drop-hint">Drop here to take it out of its team</div>
       </div>
       <div v-if="!hive.bots.length" class="px-2 py-3 text-[12px] text-muted">No bots yet.</div>
 
       <!-- teams -->
       <div v-for="t in hive.teams" :key="t.id" :data-drop="t.id" class="mt-2 rounded-xl transition-colors" :class="drag.active && drag.over === t.id ? 'drop-on' : ''">
-        <div class="team-head group">
+        <div v-if="mini" class="mx-2 my-1.5 h-px bg-line" :title="t.name" />
+        <div v-else class="team-head group">
           <input v-if="renaming === t.id" ref="renameInput" v-model="renameText" class="rename" @keydown.enter.prevent="doRename(t)" @keydown.esc="renaming = null" @blur="doRename(t)" />
           <button v-else class="flex-1 min-w-0 flex items-center gap-1.5 text-left" :title="collapsed.has(t.id) ? 'Expand' : 'Collapse'" @click="toggle(t.id)">
             <svg class="chev shrink-0" :class="{ shut: collapsed.has(t.id) }" width="10" height="10" viewBox="0 0 10 10"><path d="M2.5 3.5 5 6l2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
@@ -172,9 +196,9 @@ function swallow(e: MouseEvent) { if (justDragged) { e.preventDefault(); e.stopP
             <div v-if="confirmDelete" class="px-2.5 pb-1.5 text-[10.5px] text-muted leading-snug">Its bots move out of the team. Its memory stays in Teams/{{ t.id }}.</div>
           </div>
         </div>
-        <div v-show="!collapsed.has(t.id)" class="space-y-0.5">
-          <SidebarBot v-for="b in membersOf(t)" :key="b.id" :b="b" :dragging="drag.active && drag.bot?.id === b.id" @pointerdown="(e: PointerEvent) => down(e, b)" />
-          <div v-if="!membersOf(t).length" class="drop-hint">Drag bots here</div>
+        <div v-show="mini || !collapsed.has(t.id)" class="space-y-0.5">
+          <SidebarBot v-for="b in membersOf(t)" :key="b.id" :b="b" :mini="mini" :dragging="drag.active && drag.bot?.id === b.id" @pointerdown="(e: PointerEvent) => down(e, b)" />
+          <div v-if="!membersOf(t).length && !mini" class="drop-hint">Drag bots here</div>
         </div>
       </div>
 
@@ -190,9 +214,9 @@ function swallow(e: MouseEvent) { if (justDragged) { e.preventDefault(); e.stopP
     </div>
     <div v-if="menuFor" class="fixed inset-0 z-30" @click="menuFor = null" />
 
-    <div class="border-t border-line p-3 flex items-center gap-1">
-      <RouterLink to="/settings" class="btn btn-ghost !px-2"><Icon name="gear" :size="15" /> Settings</RouterLink>
-      <div class="flex-1" />
+    <div class="border-t border-line p-3 flex items-center gap-1" :class="mini ? 'flex-col' : ''">
+      <RouterLink to="/settings" class="btn btn-ghost !px-2" :title="mini ? 'Settings' : undefined"><Icon name="gear" :size="15" /><template v-if="!mini"> Settings</template></RouterLink>
+      <div v-if="!mini" class="flex-1" />
       <button class="btn btn-ghost !px-2" :title="hive.theme === 'dark' ? 'Light theme' : 'Dark theme'" @click="hive.toggleTheme()">
         <Icon :name="hive.theme === 'dark' ? 'sun' : 'moon'" :size="15" />
       </button>
@@ -202,6 +226,14 @@ function swallow(e: MouseEvent) { if (justDragged) { e.preventDefault(); e.stopP
 </template>
 
 <style scoped>
+.sidebar { transition: width .18s ease; }
+/* a thin strip over the right border; hovering it shows the caret halfway down */
+.edge { position: absolute; top: 52px; bottom: 0; right: -6px; width: 12px; z-index: 25; }
+.caret { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%) scale(.85); width: 20px; height: 20px; border-radius: 99px;
+  display: grid; place-items: center; color: var(--hv-muted); background: var(--hv-panel); border: 1px solid var(--hv-line-2, var(--hv-line));
+  box-shadow: 0 2px 8px rgb(0 0 0 / .25); opacity: 0; transition: opacity .15s, transform .15s, color .15s; }
+.edge:hover .caret { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+.caret:hover { color: var(--hv-fg); }
 .team-head { position: relative; display: flex; align-items: center; gap: 6px; padding: 6px 8px 4px; font-size: 11px; font-weight: 600;
   letter-spacing: .04em; text-transform: uppercase; color: var(--hv-muted); }
 .team-head:hover { color: var(--hv-fg-2); }

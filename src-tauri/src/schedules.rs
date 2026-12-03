@@ -76,7 +76,7 @@ pub fn list(vault: Option<&Path>) -> Vec<Schedule> {
         }
     }
     // Claude Desktop scheduled tasks (read-only)
-    let dir = dirs::home_dir().unwrap_or_default().join(".claude").join("scheduled-tasks");
+    let dir = crate::env::claude_home().join("scheduled-tasks");
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.filter_map(|e| e.ok()) {
             let p = e.path().join("SKILL.md");

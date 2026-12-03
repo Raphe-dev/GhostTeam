@@ -95,10 +95,10 @@ impl Session {
 }
 
 pub fn projects_dir() -> PathBuf {
-    dirs::home_dir().unwrap_or_default().join(".claude").join("projects")
+    crate::env::claude_home().join("projects")
 }
 
-/// Finds `~/.claude/projects/*/<session_id>.jsonl`.
+/// Finds `<profile>/projects/*/<session_id>.jsonl` (the profile is `~/.claude` unless another is picked).
 pub fn find_transcript(session_id: &str) -> Option<PathBuf> {
     let name = format!("{session_id}.jsonl");
     std::fs::read_dir(projects_dir()).ok()?.filter_map(|e| e.ok()).map(|e| e.path().join(&name)).find(|p| p.is_file())
@@ -123,6 +123,11 @@ pub(crate) fn scrub_env(cmd: &mut CommandBuilder) {
         .collect();
     for k in inherited {
         cmd.env_remove(k);
+    }
+    // the Claude Code profile picked in GhostTeam, not whichever one GhostTeam happened to be launched with
+    match crate::env::claude_config_dir() {
+        Some(d) => cmd.env("CLAUDE_CONFIG_DIR", d),
+        None => cmd.env_remove("CLAUDE_CONFIG_DIR"),
     }
 }
 
@@ -235,7 +240,7 @@ pub fn start_bot(hive: &Arc<Hive>, bot_id: &str, opts: StartOpts) -> Result<Sess
     let vault = hive.vault()?;
     let bot = vault::read_bot(&vault, bot_id)?;
     let p = &bot.profile;
-    let claude = hive.claude_bin.clone().ok_or("Claude Code CLI not found. Install it and restart GhostTeam.")?;
+    let claude = hive.claude_bin.read().clone().ok_or("Claude Code CLI not found. Install it and restart GhostTeam.")?;
 
     let mut record = read_record(&vault, bot_id);
     // an earlier session picked in the Sessions panel: only one of this bot's own, and only if Claude Code still has it
@@ -422,12 +427,24 @@ pub fn identity_prompt(vault: &Path, bot: &vault::Bot, cwd: &str, fresh: bool) -
          Answers vs reports (this overrides older guidance in your CLAUDE.md): the user reads your replies in GhostTeam's chat. \
          For quick questions and small results (roughly under 15 lines), answer in the chat and do not write a report file. \
          Write a report to {d}/Reports/YYYY-MM-DD-<short-task>.md (with status/summary/links frontmatter) only when the work is \
-         substantial, when someone asks for a report, or when the task came from the Orchestrator or a schedule.",
+         substantial, when someone asks for a report, or when the task came from the Orchestrator or a schedule.\n\n\
+         Speaking: GhostTeam reads your chat replies aloud itself when the user turns on its voice (🔊 in the chat box). Never \
+         speak through the Mac yourself (no `say`, no osascript, no audio players): it would talk over GhostTeam's voice and \
+         can't be stopped from the app. If you're asked to say something out loud, just write it as your reply, short and \
+         easy to listen to; if their voice is off, mention they can turn it on with 🔊.",
         name = p.name,
         role = p.role,
         d = bot.dir,
         v = vault.display()
     );
+    if p.name != bot.id {
+        out.push_str(&format!(
+            "\n\nYour name is now {name}: the user renamed you from {id}. Your CLAUDE.md and older notes may still say {id}; \
+             answer to {name}. Your folder keeps its original name, so the paths above are unchanged.",
+            name = p.name,
+            id = bot.id
+        ));
+    }
     if Path::new(cwd) != dir {
         let claude = std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap_or_default();
         let memory = std::fs::read_to_string(dir.join("MEMORY.md")).unwrap_or_default();
@@ -499,7 +516,7 @@ pub fn start_resume(hive: &Arc<Hive>, session_id: &str, cwd: &str) -> Result<Ses
             return Ok(s.info());
         }
     }
-    let claude = hive.claude_bin.clone().ok_or("Claude Code CLI not found")?;
+    let claude = hive.claude_bin.read().clone().ok_or("Claude Code CLI not found")?;
     // A folder that's gone falls back to home so the terminal still opens. files::roots() never treats
     // home itself as a browsable root, so this doesn't widen what the Files panel can read.
     let cwd = if Path::new(cwd).is_dir() { cwd.to_string() } else { dirs::home_dir().unwrap_or_default().to_string_lossy().to_string() };
@@ -596,6 +613,7 @@ fn spawn(
             let _ = s.child.lock().wait();
             hive.emit("session", s.info());
             if let Some(b) = &s.bot {
+                crate::limits::clear(&hive, b);
                 hive.set_status(b, "stopped", None, None);
             }
         });
@@ -636,6 +654,16 @@ fn spawn(
                                         lines.push(line);
                                     }
                                 }
+                                // Esc-interrupting a turn fires no Stop hook; Claude Code only records it in the
+                                // transcript. Without this the bot would show "working" until its next prompt.
+                                if let Some(b) = s.bot.as_deref().filter(|_| lines.iter().any(|l| is_interrupt(l))) {
+                                    if hive.status.lock().get(b).map(|st| st.status == "working").unwrap_or(false) {
+                                        hive.set_status(b, "idle", None, None);
+                                    }
+                                }
+                                if let Some(b) = s.bot.as_deref() {
+                                    crate::limits::on_lines(&hive, b, s.started, &lines);
+                                }
                                 if !lines.is_empty() {
                                     hive.emit("transcript", TranscriptLines { id: s.id.clone(), session_id: s.session_id.clone(), lines });
                                 }
@@ -663,6 +691,7 @@ pub fn get(hive: &Hive, id: &str) -> Result<Arc<Session>, String> {
 /// Sends user-authored text into the session: bracketed paste, then Enter.
 pub fn send_prompt(hive: &Hive, id: &str, text: &str) -> Result<(), String> {
     let s = get(hive, id)?;
+    crate::limits::clear(hive, id);
     let clean = text.replace("\x1b[201~", "").replace("\r\n", "\n");
     s.write(format!("\x1b[200~{clean}\x1b[201~").as_bytes())?;
     std::thread::spawn(move || {
@@ -690,6 +719,25 @@ pub fn stop(hive: &Hive, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A transcript record saying the user interrupted the turn (`[Request interrupted by user]`,
+/// or `… for tool use]` when it happened mid-tool).
+fn is_interrupt(line: &str) -> bool {
+    if !line.contains("[Request interrupted by user") {
+        return false;
+    }
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { return false };
+    if v["type"] != "user" {
+        return false;
+    }
+    let c = &v["message"]["content"];
+    let text = |s: &str| s.trim_start().starts_with("[Request interrupted by user");
+    match c {
+        serde_json::Value::String(s) => text(s),
+        serde_json::Value::Array(a) => a.iter().any(|b| b["type"] == "text" && b["text"].as_str().map(text).unwrap_or(false)),
+        _ => false,
+    }
+}
+
 pub fn read_lines(path: &Path) -> Vec<String> {
     std::fs::read_to_string(path).map(|s| s.lines().filter(|l| !l.trim().is_empty()).map(|l| l.to_string()).collect()).unwrap_or_default()
 }
@@ -697,6 +745,15 @@ pub fn read_lines(path: &Path) -> Vec<String> {
 #[cfg(test)]
 mod handoff_tests {
     use super::*;
+
+    #[test]
+    fn detects_interrupt_records() {
+        assert!(is_interrupt(r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#));
+        assert!(is_interrupt(r#"{"type":"user","message":{"role":"user","content":"[Request interrupted by user for tool use]"}}"#));
+        // the bot quoting the phrase isn't an interrupt
+        assert!(!is_interrupt(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#));
+        assert!(!is_interrupt(r#"{"type":"user","message":{"content":"why did I see [Request interrupted by user]?"}}"#));
+    }
 
     #[test]
     fn team_memory_reaches_members_only() {

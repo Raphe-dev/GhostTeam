@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core'
 
-export type Status = 'stopped' | 'starting' | 'idle' | 'working' | 'needs_you'
+export type Status = 'stopped' | 'starting' | 'idle' | 'working' | 'needs_you' | 'limited'
+/** A bot stopped at a plan usage limit */
+export interface LimitHit { bot: string; text: string; reset_at: number | null; cc_auto: boolean }
 
 export interface BotProfile {
   name: string
@@ -89,6 +91,7 @@ export interface AppState {
   vault: string | null
   ntfy_topic: string | null
   claude_bin: string | null
+  claude_home: string
   hook_port: number
   statuses: BotStatus[]
   sessions: SessionInfo[]
@@ -97,6 +100,8 @@ export interface AppState {
   prompts: Prompt[]
   platform: string
 }
+export interface ClaudeProfile { name: string; dir: string; default: boolean; active: boolean }
+export interface ClaudeInstall { path: string; version: string | null }
 export interface Check { id: string; label: string; ok: boolean; detail: string; optional: boolean; help?: string }
 export interface Entry { name: string; path: string; dir: boolean; size: number; modified: number; children: Entry[] }
 export interface Report { bot: string; folder: string; name: string; path: string; modified: number; meta: any; excerpt: string }
@@ -130,12 +135,31 @@ export interface SearchHit { path: string; id: string; snippet: string; count: n
 export const api = {
   getState: () => invoke<AppState>('get_state'),
   envCheck: () => invoke<Check[]>('env_check'),
+  claudeInstalls: () => invoke<ClaudeInstall[]>('claude_installs'),
+  setClaudeBin: (path: string) => invoke<void>('set_claude_bin', { path }),
+  voiceStatus: () => invoke<{ model_ready: boolean; downloading: boolean; downloaded: number; total: number; recording: boolean }>('voice_status'),
+  voiceDownload: () => invoke<void>('voice_download'),
+  voiceStart: () => invoke<void>('voice_start'),
+  voiceStop: (cancel: boolean, hints?: string) => invoke<{ text: string; lang: string | null; blocked: boolean }>('voice_stop', { cancel, hints: hints ?? null }),
+  openMicSettings: () => invoke<void>('open_mic_settings'),
+  ttsStatus: () => invoke<TtsStatus>('tts_status'),
+  ttsInstall: () => invoke<void>('tts_install'),
+  ttsPrepare: (lang: string) => invoke<void>('tts_prepare', { lang }),
+  /** a WAV file */
+  ttsSpeak: (text: string, lang: string, voice?: string) => invoke<ArrayBuffer>('tts_speak', { text, lang, voice: voice ?? null }),
+  ttsRemove: () => invoke<void>('tts_remove'),
+  setSpokenBots: (bots: string[]) => invoke<void>('set_spoken_bots', { bots }),
+  limitsState: () => invoke<[boolean, LimitHit[]]>('limits_state'),
+  setAutoContinue: (on: boolean) => invoke<void>('set_auto_continue', { on }),
+  claudeProfiles: () => invoke<ClaudeProfile[]>('claude_profiles'),
+  setClaudeProfile: (dir: string) => invoke<void>('set_claude_profile', { dir }),
   setVault: (path: string, starters: string[]) => invoke<void>('set_vault', { path, starters }),
   setNtfy: (topic: string | null) => invoke<void>('set_ntfy', { topic }),
   testNotification: () => invoke<void>('test_notification'),
 
   listBots: () => invoke<Bot[]>('list_bots'),
   saveBot: (id: string, profile: BotProfile, description: string, claudeMd?: string) => invoke<Bot>('save_bot', { id, profile, description, claudeMd }),
+  deleteBot: (id: string) => invoke<string>('delete_bot', { id }),
   createBot: (profile: BotProfile, description: string, claudeMd: string) => invoke<Bot>('create_bot', { profile, description, claudeMd }),
 
   fsList: (dir: string) => invoke<FsEntry[]>('fs_list', { dir }),
@@ -187,8 +211,8 @@ export const api = {
   resolveApproval: (id: string, approve: boolean, body?: string) => invoke<void>('resolve_approval', { id, approve, body }),
   postNote: (text: string) => invoke<void>('post_note', { text }),
 
-  ccIndex: () => invoke<{ sessions: CcSession[]; cleanup_days: number; took_ms: number }>('cc_index'),
-  ccSearch: (query: string) => invoke<SearchHit[]>('cc_search', { query }),
+  ccIndex: (profile?: string | null) => invoke<{ sessions: CcSession[]; cleanup_days: number; took_ms: number }>('cc_index', { profile: profile ?? null }),
+  ccSearch: (query: string, profile?: string | null) => invoke<SearchHit[]>('cc_search', { query, profile: profile ?? null }),
   ccRead: (path: string) => invoke<string[]>('cc_read', { path }),
   ccExport: (path: string, title: string) => invoke<string>('cc_export', { path, title }),
   ccArchive: (path: string) => invoke<string>('cc_archive', { path }),
@@ -204,3 +228,5 @@ export interface Actor {
   /** only seen in a shell command (sed, a script…), not an edit tool */
   shell: boolean
 }
+
+export interface TtsStatus { available: boolean; installed: boolean; installing: boolean; models: string[]; running: string[]; disk_bytes: number }

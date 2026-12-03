@@ -26,6 +26,19 @@ struct HookEvent {
     ts: i64,
 }
 
+/// The header carrying a bot's token, sent by `post` and checked by the server: one name for both,
+/// so the client and server can't drift apart again.
+pub const TOKEN_HEADER: &str = "x-ghostteam-token";
+/// Sent by sessions started from builds made before the rename (still accepted).
+const LEGACY_TOKEN_HEADER: &str = "x-hive-token";
+
+fn request_token(headers: &[tiny_http::Header]) -> Option<String> {
+    headers
+        .iter()
+        .find(|h| h.field.equiv(TOKEN_HEADER) || h.field.equiv(LEGACY_TOKEN_HEADER))
+        .map(|h| h.value.as_str().to_string())
+}
+
 pub fn start_server(hive: Arc<Hive>) {
     let server = match tiny_http::Server::http("127.0.0.1:0") {
         Ok(s) => s,
@@ -40,7 +53,7 @@ pub fn start_server(hive: Arc<Hive>) {
         for mut req in server.incoming_requests() {
             // Each bot has its own token; the caller's identity comes from it, never from the body,
             // so one bot can't post hooks or call orchestrator tools as another.
-            let token = req.headers().iter().find(|h| h.field.equiv("x-hive-token")).map(|h| h.value.as_str().to_string());
+            let token = request_token(req.headers());
             let Some(caller) = token.as_deref().and_then(|t| hive.bot_for_token(t)) else {
                 let _ = req.respond(tiny_http::Response::from_string("forbidden").with_status_code(403));
                 continue;
@@ -63,7 +76,7 @@ pub fn start_server(hive: Arc<Hive>) {
                     }
                     "/hook" => {
                         handle_hook(&hive, &v);
-                        "{}".to_string()
+                        spoken_context(&v).unwrap_or_else(|| "{}".to_string())
                     }
                     "/mcp" => serde_json::to_string(&crate::orchestrator::handle_tool(&hive, &v)).unwrap(),
                     _ => "{}".to_string(),
@@ -73,6 +86,41 @@ pub fn start_server(hive: Arc<Hive>) {
             });
         }
     });
+}
+
+// ── voice mode: replies written to be heard ──
+
+fn spoken_bots() -> &'static parking_lot::Mutex<std::collections::HashSet<String>> {
+    static S: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+/// The bots whose replies are read aloud right now (and should be written for listening).
+pub fn set_spoken_bots(bots: Vec<String>) {
+    *spoken_bots().lock() = bots.into_iter().collect();
+}
+
+pub const SPOKEN_STYLE: &str = "GhostTeam voice is on: the user will HEAR your reply, read aloud by a text-to-speech voice, \
+rather than read it. Write it to be spoken, like talking to a colleague: \
+lead with the answer, then short, plain, conversational sentences; \
+no markdown at all (no headings, bullets, numbered lists, tables, bold or emoji); \
+don't spell out file paths, URLs, hashes, commands or code, describe them instead (\"the login middleware\", \"the test file\"); \
+say numbers the way people do (\"about two thirds\", \"three hundred tests\"). \
+Keep the spoken part brief, roughly under 120 words, unless they ask for more. \
+If something has to be seen rather than heard (code, a command, a long list), add it at the very end, after a line that is just ---: \
+the voice stops at that line and the chat still shows it. \
+This only shapes your final reply's style; do the work as usual.";
+
+/// For `UserPromptSubmit` from a bot in voice mode: the note that shapes its reply (seen by the bot, not shown in the chat).
+fn spoken_context(v: &Value) -> Option<String> {
+    if v["event"]["hook_event_name"] != "UserPromptSubmit" {
+        return None;
+    }
+    let bot = v.get("bot").and_then(|b| b.as_str())?;
+    if !spoken_bots().lock().contains(bot) {
+        return None;
+    }
+    Some(serde_json::json!({ "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": SPOKEN_STYLE } }).to_string())
 }
 
 fn handle_hook(hive: &Hive, v: &Value) {
@@ -238,7 +286,8 @@ pub fn tool_summary(tool: &str, input: &Value) -> Option<String> {
 }
 
 /// `hive hook` — invoked by Claude Code hooks. Reads stdin, forwards, always exits 0. Prints only the
-/// user's decision for PermissionRequest (and nothing otherwise, so Claude Code falls back to the terminal).
+/// user's decision for PermissionRequest, and the voice-mode note for UserPromptSubmit (nothing otherwise, so
+/// Claude Code falls back to the terminal).
 pub fn run_client() {
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
@@ -247,10 +296,11 @@ pub fn run_client() {
     };
     let event: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
     let permission = event["hook_event_name"] == "PermissionRequest";
+    let prompt = event["hook_event_name"] == "UserPromptSubmit";
     let body = serde_json::json!({ "bot": bot, "event": event }).to_string();
     let wait = if permission { PROMPT_WAIT + Duration::from_secs(30) } else { Duration::from_millis(800) };
     if let Some(out) = post(&port, &token, "/hook", &body, wait) {
-        if permission && out.contains("hookSpecificOutput") {
+        if (permission || prompt) && out.contains("hookSpecificOutput") {
             print!("{out}");
         }
     }
@@ -261,7 +311,7 @@ pub fn post(port: &str, token: &str, path: &str, body: &str, timeout: Duration) 
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
     stream.set_read_timeout(Some(timeout)).ok()?;
     let req = format!(
-        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nX-GhostTeam-Token: {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n{TOKEN_HEADER}: {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(req.as_bytes()).ok()?;
@@ -332,5 +382,45 @@ mod tests {
         }
         raw.extend(b"0\r\n\r\n");
         assert_eq!(parse_response(&raw).as_deref(), Some(text.as_str()));
+    }
+}
+
+#[cfg(test)]
+mod token_header_tests {
+    use super::*;
+
+    /// What `post` sends must be what the server reads (they once disagreed: every call got 403).
+    #[test]
+    fn post_sends_the_header_the_server_reads() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port().to_string();
+        let t = std::thread::spawn(move || {
+            let req = server.recv().unwrap();
+            let got = request_token(req.headers());
+            let _ = req.respond(tiny_http::Response::from_string("ok"));
+            got
+        });
+        assert_eq!(post(&port, "abc123", "/mcp", "{}", Duration::from_secs(5)).as_deref(), Some("ok"));
+        assert_eq!(t.join().unwrap().as_deref(), Some("abc123"));
+    }
+
+    #[test]
+    fn legacy_header_still_accepted() {
+        let h: tiny_http::Header = "X-Hive-Token: old".parse().unwrap();
+        assert_eq!(request_token(&[h]).as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn voice_mode_note_only_for_spoken_bots() {
+        set_spoken_bots(vec!["Review".into()]);
+        let ev = |bot: &str, name: &str| serde_json::json!({ "bot": bot, "event": { "hook_event_name": name } });
+        let out = spoken_context(&ev("Review", "UserPromptSubmit")).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
+        assert!(v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("HEAR"));
+        assert!(spoken_context(&ev("Coder", "UserPromptSubmit")).is_none());
+        assert!(spoken_context(&ev("Review", "Stop")).is_none());
+        set_spoken_bots(vec![]);
+        assert!(spoken_context(&ev("Review", "UserPromptSubmit")).is_none());
     }
 }

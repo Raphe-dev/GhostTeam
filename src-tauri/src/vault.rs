@@ -117,6 +117,18 @@ pub fn check_bot_id(id: &str) -> Result<(), String> {
     }
 }
 
+/// A bot's display name must not clash with another bot's name or folder (the Orchestrator looks bots up by either).
+pub fn check_name_free(vault: &Path, name: &str, except_id: Option<&str>) -> Result<(), String> {
+    if name.chars().count() > 40 {
+        return Err("Keep the name under 40 characters.".into());
+    }
+    let n = name.to_lowercase();
+    match list_bots(vault).into_iter().find(|b| Some(b.id.as_str()) != except_id && (b.id.to_lowercase() == n || b.profile.name.to_lowercase() == n)) {
+        Some(_) => Err(format!("A bot named {name} already exists")),
+        None => Ok(()),
+    }
+}
+
 fn fill(t: &str, vault: &Path, bot_dir: &Path, name: &str) -> String {
     t.replace("{{VAULT}}", &vault.to_string_lossy())
         .replace("{{BOT_DIR}}", &bot_dir.to_string_lossy())
@@ -168,6 +180,24 @@ pub fn render_bot_md(profile: &BotProfile, description: &str) -> String {
     }
     let yaml = serde_yaml::to_string(&map).unwrap_or_default();
     format!("---\n{}---\n{}\n", yaml, description.trim())
+}
+
+/// "Deletes" a bot by moving its folder (memory, reports, journal) to `Archive/Bots/`, so nothing is lost.
+/// Returns the archive path, relative to the vault.
+pub fn archive_bot(vault: &Path, id: &str) -> Result<String, String> {
+    check_bot_id(id)?;
+    let dir = vault.join("Bots").join(id);
+    if !dir.join("Bot.md").exists() {
+        return Err(format!("No bot {id}"));
+    }
+    let base = vault.join("Archive").join("Bots");
+    std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    let mut name = id.to_string();
+    if base.join(&name).exists() {
+        name = format!("{id} {}", chrono::Local::now().format("%Y-%m-%d %H%M%S"));
+    }
+    std::fs::rename(&dir, base.join(&name)).map_err(|e| e.to_string())?;
+    Ok(format!("Archive/Bots/{name}"))
 }
 
 // ───────────── teams ─────────────
@@ -428,6 +458,38 @@ mod tests {
         assert!(claude.contains(&v.join("Bots/Coder").to_string_lossy().to_string()));
         assert!(v.join("Bots/Coder/MEMORY.md").exists());
         assert!(v.join(".ghostteam/sessions").is_dir());
+        std::fs::remove_dir_all(v).ok();
+    }
+
+    #[test]
+    fn archive_bot_moves_the_folder_and_keeps_it() {
+        let v = tmp();
+        init_vault(&v, &["Orchestrator".into(), "Coder".into()]).unwrap();
+        std::fs::write(v.join("Bots/Coder/MEMORY.md"), "remember me").unwrap();
+        assert_eq!(archive_bot(&v, "Coder").unwrap(), "Archive/Bots/Coder");
+        assert!(!v.join("Bots/Coder").exists());
+        assert_eq!(std::fs::read_to_string(v.join("Archive/Bots/Coder/MEMORY.md")).unwrap(), "remember me");
+        assert_eq!(list_bots(&v).len(), 1);
+        // a second bot with the same name archived later doesn't overwrite the first
+        init_vault(&v, &["Coder".into()]).unwrap();
+        assert!(archive_bot(&v, "Coder").unwrap().starts_with("Archive/Bots/Coder "));
+        assert!(archive_bot(&v, "../x").is_err());
+        std::fs::remove_dir_all(v).ok();
+    }
+
+    #[test]
+    fn display_names_must_not_clash() {
+        let v = tmp();
+        init_vault(&v, &["Orchestrator".into(), "Coder".into(), "Reviewer".into()]).unwrap();
+        assert!(check_name_free(&v, "Pixel", Some("Coder")).is_ok());
+        assert!(check_name_free(&v, "coder", Some("Coder")).is_ok()); // its own name is fine
+        assert!(check_name_free(&v, "reviewer", Some("Coder")).is_err()); // another bot's folder
+        let mut b = read_bot(&v, "Reviewer").unwrap();
+        b.profile.name = "Hawk".into();
+        std::fs::write(v.join("Bots/Reviewer/Bot.md"), render_bot_md(&b.profile, &b.description)).unwrap();
+        assert_eq!(read_bot(&v, "Reviewer").unwrap().profile.name, "Hawk"); // folder unchanged
+        assert!(check_name_free(&v, "HAWK", Some("Coder")).is_err()); // another bot's display name
+        assert!(check_name_free(&v, "Hawk", None).is_err());
         std::fs::remove_dir_all(v).ok();
     }
 

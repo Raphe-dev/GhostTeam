@@ -9,7 +9,6 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::session::projects_dir;
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
 pub struct Tok {
@@ -507,7 +506,7 @@ fn meta(p: &Path) -> (u64, i64) {
 
 /// Returns every session, re-parsing only changed files. Sessions that only survive as a copy in
 /// GhostTeam's archive (Claude Code deleted the original) come back with `gone: true` and the archive path.
-pub fn index(bot_sessions: &HashMap<String, String>, archive: Option<&Path>) -> Vec<SessionSummary> {
+pub fn index(projects: &Path, bot_sessions: &HashMap<String, String>, archive: Option<&Path>) -> Vec<SessionSummary> {
     let mut guard = CACHE.lock();
     if guard.is_none() {
         *guard = Some(std::fs::read_to_string(cache_file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default());
@@ -517,7 +516,7 @@ pub fn index(bot_sessions: &HashMap<String, String>, archive: Option<&Path>) -> 
     // (session path, project dir name, [subagent paths], only in the archive)
     let mut sessions: Vec<(PathBuf, String, Vec<PathBuf>, bool)> = vec![];
     let mut seen_ids: std::collections::HashSet<String> = Default::default();
-    let roots: Vec<(PathBuf, bool)> = std::iter::once((projects_dir(), false)).chain(archive.map(|a| (a.to_path_buf(), true))).collect();
+    let roots: Vec<(PathBuf, bool)> = std::iter::once((projects.to_path_buf(), false)).chain(archive.map(|a| (a.to_path_buf(), true))).collect();
     for (root, from_archive) in roots {
     let Ok(rd) = std::fs::read_dir(&root) else { continue };
     {
@@ -609,13 +608,13 @@ pub struct SearchHit {
 }
 
 /// Full-text search across transcripts (user + assistant text only).
-pub fn search(query: &str, archive: Option<&Path>) -> Vec<SearchHit> {
+pub fn search(projects: &Path, query: &str, archive: Option<&Path>) -> Vec<SearchHit> {
     let q = query.to_lowercase();
     if q.trim().len() < 2 {
         return vec![];
     }
     let mut seen: std::collections::HashSet<String> = Default::default();
-    let files: Vec<PathBuf> = std::iter::once(projects_dir())
+    let files: Vec<PathBuf> = std::iter::once(projects.to_path_buf())
         .chain(archive.map(|a| a.to_path_buf()))
         .flat_map(|root| walkdir::WalkDir::new(root).into_iter().filter_map(|e| e.ok()))
         .filter(|e| e.path().extension().map(|x| x == "jsonl").unwrap_or(false) && !e.path().to_string_lossy().contains("/subagents/"))
@@ -665,8 +664,8 @@ pub fn search(query: &str, archive: Option<&Path>) -> Vec<SearchHit> {
     hits
 }
 
-pub fn cleanup_period_days() -> u32 {
-    let p = dirs::home_dir().unwrap_or_default().join(".claude").join("settings.json");
+pub fn cleanup_period_days(profile: &Path) -> u32 {
+    let p = profile.join("settings.json");
     std::fs::read_to_string(p)
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
@@ -799,7 +798,7 @@ mod tests {
         let mut n = 0;
         let cutoff = ((chrono::Utc::now().timestamp_millis() - 30 * 86_400_000) / SLOT_MS) as u32;
         let (mut slots, mut busy, mut naive) = (std::collections::BTreeSet::<u32>::new(), 0u64, 0i64);
-        for s in index(&HashMap::new(), None) {
+        for s in index(&crate::session::projects_dir(), &HashMap::new(), None) {
             if s.s.active_slots.last().map(|l| *l >= cutoff).unwrap_or(false) {
                 slots.extend(s.s.active_slots.iter().filter(|x| **x >= cutoff));
                 busy += s.s.busy_ms;
@@ -822,7 +821,7 @@ mod tests {
     fn real_archive_sessions() {
         // GHOSTTEAM_ARCHIVE=<vault>/.ghostteam/archive cargo test --lib real_archive -- --ignored --nocapture
         let Ok(arch) = std::env::var("GHOSTTEAM_ARCHIVE").map(PathBuf::from) else { return };
-        let all = index(&HashMap::new(), Some(&arch));
+        let all = index(&crate::session::projects_dir(), &HashMap::new(), Some(&arch));
         let gone: Vec<_> = all.iter().filter(|s| s.gone).collect();
         let tmp = std::env::temp_dir().join("hive-real-ledger.json");
         let _ = std::fs::remove_file(&tmp);
@@ -830,7 +829,7 @@ mod tests {
         let size = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
         let _ = std::fs::remove_file(&tmp);
         eprintln!("REAL total {} archive-only {} oldest-archive-only {:?} ledger {} entries {} KB", all.len(), gone.len(), gone.iter().filter_map(|s| s.s.first_ts.clone()).min(), with.len(), size / 1024);
-        let hits = search("hive", Some(&arch));
+        let hits =  search(&crate::session::projects_dir(), "hive", Some(&arch));
         eprintln!("REAL search hits {} from archive {}", hits.len(), hits.iter().filter(|h| h.path.contains("/.ghostteam/archive/")).count());
     }
 

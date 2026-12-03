@@ -4,7 +4,12 @@ version = "0.1.0"
 description = "A friendly crew of ghost bots for Claude Code, local and open source"
 license = "GPL-3.0-or-later"
 edition = "2021"
-default-run = "ghostteam"
+default-run = "GhostTeam"
+
+# Capitalised so the Dock shows "GhostTeam" when running unbundled (`npm run app`).
+[[bin]]
+name = "GhostTeam"
+path = "src/main.rs"
 
 [lib]
 name = "ghostteam_lib"
@@ -28,12 +33,21 @@ dirs = "6"
 chrono = { version = "0.4", features = ["serde"] }
 anyhow = "1"
 parking_lot = "0.12"
+# voice: microphone capture + local speech-to-text (whisper.cpp)
+cpal = "0.18"
 walkdir = "2"
 notify = "8"
 rayon = "1"
+sha2 = "0.11"
 
 [profile.dev]
 opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2
+
+[target.'cfg(target_os = "macos")'.dependencies]
+whisper-rs = { version = "0.16", features = ["metal"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+whisper-rs = "0.16"

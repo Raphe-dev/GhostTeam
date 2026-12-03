@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LimitNotice from '@/components/LimitNotice.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useHive } from '@/stores/hive'
@@ -75,10 +76,11 @@ function open(id: string) { router.push(`/bot/${encodeURIComponent(id)}`) }
 
       <!-- Ask the orchestrator -->
       <div v-if="orch" class="mt-5">
+        <LimitNotice :bot="orch.id" />
         <Composer :bot="orch.id"
           :status="hive.statusOf(orch.id)" :running="!!hive.sessions[orch.id]?.alive" :color="orch.profile.color"
           :model="orch.profile.model" :placeholder="`Ask ${orch.profile.avatar} ${orch.profile.name} to plan something — e.g. “Add dark mode to my app, then have Reviewer check it”`"
-          @send="askOrchestrator" @interrupt="api.writePty(orch.id, '\x1b')"
+          @send="askOrchestrator" @interrupt="hive.interrupt(orch.id)"
         />
         <div v-if="err" class="mt-2 text-bad text-[12px]">{{ err }}</div>
       </div>

@@ -11,6 +11,8 @@ import PromptCard from './PromptCard.vue'
 import InlineTerminal from './InlineTerminal.vue'
 import { useHive } from '@/stores/hive'
 import { modelShort } from '@/lib/format'
+import ApprovalCard from './ApprovalCard.vue'
+import BotProposals from './BotProposals.vue'
 
 const props = defineProps<{
   items: Item[]
@@ -25,6 +27,8 @@ const props = defineProps<{
   name?: string
   live?: boolean
   suggestions?: string[]
+  /** a greeting shown as the bot's first message of a conversation (the Orchestrator's intro) */
+  intro?: string
 }>()
 const emit = defineEmits<{
   (e: 'open-diff', file: string): void
@@ -106,11 +110,19 @@ function pollLive() {
       if (it.kind === 'user') break
       if (it.kind === 'text') said.push(it.text)
     }
-    if (said.some(t => sameStart(l.text!, t))) l.text = null
+    if (said.some(t => sameStart(l.text!, t))) { l.text = null; caughtUp = true }
   }
   const prev = stream.value
+  // Claude Code redraws (and blinks) parts of its screen: a reply that vanishes for a moment stays shown
+  // for a beat instead of flickering. Text that the transcript caught up with clears at once (above).
+  const now = Date.now()
+  if (l?.text) lastLiveAt = now
+  else if (l && prev?.text && !caughtUp && now - lastLiveAt < 1200) l.text = prev.text
+  caughtUp = false
   if (prev?.text !== l?.text || prev?.verb !== l?.verb || prev?.tokens !== l?.tokens) stream.value = l
 }
+let lastLiveAt = 0
+let caughtUp = false
 watch(working, w => {
   clearInterval(liveTimer)
   stream.value = null
@@ -118,6 +130,10 @@ watch(working, w => {
 }, { immediate: true })
 onUnmounted(() => clearInterval(liveTimer))
 const liveText = computed(() => (working.value ? stream.value?.text ?? null : null))
+// what this bot proposed and is waiting on you for (the Orchestrator's start/create/message requests)
+const proposals = computed(() => (props.bot ? hive.pendingApprovals.filter(a => a.from === props.bot) : []))
+const newBots = computed(() => proposals.value.filter(a => a.kind === 'create_bot'))
+const otherProposals = computed(() => proposals.value.filter(a => a.kind !== 'create_bot'))
 const lastId = computed(() => visible.value[visible.value.length - 1]?.id)
 
 function onScroll() {
@@ -129,7 +145,7 @@ function toBottom(smooth = false) {
   const el = scroller.value
   if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
 }
-watch(() => [props.tick, props.items.length, props.status, prompts.value.length, outbox.value.length], () => { if (stick.value) nextTick(() => toBottom(true)) })
+watch(() => [props.tick, props.items.length, props.status, prompts.value.length, outbox.value.length, proposals.value.length], () => { if (stick.value) nextTick(() => toBottom(true)) })
 onMounted(() => nextTick(() => toBottom()))
 defineExpose({ toBottom })
 </script>
@@ -137,10 +153,24 @@ defineExpose({ toBottom })
 <template>
   <div ref="scroller" class="h-full overflow-y-auto" @scroll="onScroll">
     <div class="max-w-[820px] mx-auto px-6 pt-6 pb-10 space-y-3" style="zoom: var(--hv-text-scale, 1)">
+      <!-- the bot's greeting opens every conversation (only while the chat is shown from its start) -->
+      <template v-if="intro && !hidden">
+        <div v-if="!items.length && !outbox.length" class="pt-10 pb-4 grid place-items-center hv-enter">
+          <BotAvatar :bot="bot" :name="name" :color="color" :size="96" :status="live ? 'idle' : hive.shownStatus(bot ?? '')" :halo="false" />
+        </div>
+        <div class="flex gap-3 hv-enter">
+          <BotAvatar :bot="bot" :name="name" :color="color" :size="28" still class="-mt-0.5" />
+          <div class="min-w-0 flex-1"><MarkdownView :source="intro" @wikilink="t => emit('wikilink', t)" /></div>
+        </div>
+        <div v-if="!items.length && !outbox.length && suggestions?.length" class="pl-10 flex flex-wrap gap-2 hv-enter">
+          <button v-for="s in suggestions" :key="s" class="btn text-[12.5px]" @click="emit('suggest', s)">{{ s }}</button>
+        </div>
+      </template>
+
       <!-- empty state -->
-      <div v-if="!items.length && !working && !outbox.length && !prompts.length" class="pt-16 pb-6 text-center hv-enter">
+      <div v-else-if="!items.length && !working && !outbox.length && !prompts.length" class="pt-16 pb-6 text-center hv-enter">
         <div class="inline-block">
-          <BotAvatar :bot="bot" :name="name" :color="color" :size="120" :status="live ? 'idle' : 'stopped'" :halo="false" />
+          <BotAvatar :bot="bot" :name="name" :color="color" :size="120" :status="live ? 'idle' : hive.shownStatus(bot ?? '')" :halo="false" />
         </div>
         <div class="mt-5 text-lg font-semibold">Talk to {{ name }}</div>
         <div class="text-muted mt-1 text-[13px]">Messages go straight into a real Claude Code session. The terminal tab shows the same session.</div>
@@ -218,6 +248,12 @@ defineExpose({ toBottom })
             Claude Code hasn't received this yet · <button class="text-accent hover:underline" @click="emit('terminal')">check the console</button>
           </div>
         </div>
+      </div>
+
+      <!-- proposals waiting for your approval -->
+      <div v-if="proposals.length" class="pl-10 space-y-2 hv-enter">
+        <BotProposals v-if="newBots.length" :proposals="newBots" />
+        <ApprovalCard v-for="a in otherProposals" :key="a.id" :a="a" />
       </div>
 
       <!-- waiting on you -->

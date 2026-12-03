@@ -124,7 +124,17 @@ pub fn handle_tool(hive: &Arc<Hive>, v: &Value) -> Value {
             if find_bot(&vault, &name).is_some() {
                 return err(format!("A bot named {name} already exists."));
             }
-            let id = queue(hive, &from, "create_bot", &name, format!("Create bot {} {}", arg("avatar"), name), arg("claude_md"), a.clone());
+            let team = Some(arg("team")).filter(|t| !t.trim().is_empty()).map(|t| format!(" in team {}", t.trim())).unwrap_or_default();
+            // the look is picked now and kept on the proposal, so the face you approve is the bot you get
+            let mut extra = a.clone();
+            if let Some(o) = extra.as_object_mut() {
+                o.insert("character".into(), random_look());
+                let has_color = o.get("color").and_then(|c| c.as_str()).map(|c| c.starts_with('#') && c.len() >= 4).unwrap_or(false);
+                if !has_color {
+                    o.insert("color".into(), Value::String(BOT_COLORS[rand_below(BOT_COLORS.len())].into()));
+                }
+            }
+            let id = queue(hive, &from, "create_bot", &name, format!("Create bot {} {}{team}", arg("avatar"), name), arg("claude_md"), extra);
             ok(format!("Proposal #{id} to create {name} queued for user approval."))
         }
         "create_schedule" => match crate::schedules::create_record(&vault, &arg("bot"), &arg("title"), &arg("cron"), &arg("kind"), &arg("prompt")) {
@@ -141,6 +151,22 @@ pub fn handle_tool(hive: &Arc<Hive>, v: &Value) -> Value {
         }
         _ => err(format!("Unknown tool {tool}")),
     }
+}
+
+// Bot looks (same names as ui/src/lib/character.ts).
+const BODIES: &[&str] = &["round", "boxy", "capsule", "cloud", "dome", "hex", "tv", "bean", "egg"]; // + "ghost"
+const EYES: &[&str] = &["dots", "oval", "pixel", "visor", "line", "flat", "sleepy", "big", "heart", "star"];
+const ACCESSORIES: &[&str] = &["antenna", "twin", "ears", "sprout", "headset", "glasses", "none"];
+const BOT_COLORS: &[&str] = &["#C678DD", "#61AFEF", "#56B6C2", "#98C379", "#E5C07B", "#D19A66", "#E06C75", "#9DA5B4"];
+
+fn rand_below(n: usize) -> usize {
+    (uuid::Uuid::new_v4().as_u128() % n as u128) as usize
+}
+
+/// A look for a bot the Orchestrator proposes: it's a ghost crew, so half of them are ghosts.
+fn random_look() -> Value {
+    let body = if rand_below(2) == 0 { "ghost" } else { BODIES[rand_below(BODIES.len())] };
+    json!({ "body": body, "eyes": EYES[rand_below(EYES.len())], "accessory": ACCESSORIES[rand_below(ACCESSORIES.len())] })
 }
 
 fn short(id: &str) -> &str {
@@ -185,6 +211,26 @@ pub fn resolve(hive: &Arc<Hive>, id: &str, approve: bool, body: Option<String>) 
                 let vault = hive.vault()?;
                 let e = &a.extra;
                 let g = |k: &str, d: &str| e.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(d).to_string();
+                let mut extra = serde_json::Map::new();
+                // proposals made before looks were picked have none: the bot keeps the name-based look their tile showed
+                if let Some(c) = e.get("character").filter(|c| c.is_object()) {
+                    extra.insert("character".into(), c.clone());
+                }
+                let team = g("team", "");
+                if !team.trim().is_empty() {
+                    let t = match vault::list_teams(&vault).into_iter().find(|t| t.name.eq_ignore_ascii_case(team.trim()) || t.id.eq_ignore_ascii_case(team.trim())) {
+                        Some(t) => t,
+                        None => match vault::create_team(&vault, team.trim()) {
+                            Ok(t) => {
+                                hive.emit("vault-changed", ());
+                                t
+                            }
+                            // another approval for the same new team got there first
+                            Err(e) => vault::list_teams(&vault).into_iter().find(|t| t.name.eq_ignore_ascii_case(team.trim())).ok_or(e)?,
+                        },
+                    };
+                    extra.insert("team".into(), Value::String(t.id));
+                }
                 let profile = vault::BotProfile {
                     name: a.bot.clone(),
                     role: g("role", ""),
@@ -193,6 +239,7 @@ pub fn resolve(hive: &Arc<Hive>, id: &str, approve: bool, body: Option<String>) 
                     model: Some(g("model", "sonnet")),
                     effort: Some("medium".into()),
                     permission_mode: Some("default".into()),
+                    extra,
                     ..Default::default()
                 };
                 let md = vault::render_bot_md(&profile, &format!("Created by {} on {}.", a.from, chrono::Local::now().format("%Y-%m-%d")));
@@ -213,4 +260,18 @@ pub fn resolve(hive: &Arc<Hive>, id: &str, approve: bool, body: Option<String>) 
     hive.emit("approval", a.clone());
     hive.push_feed("approval", Some(&a.bot), format!("{} {}", if approve { "Approved" } else { "Denied" }, a.title), None, Some(a.id.clone()));
     Ok(())
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    #[test]
+    fn about_half_of_proposed_bots_are_ghosts() {
+        let n = 4000;
+        let ghosts = (0..n).filter(|_| random_look()["body"] == "ghost").count();
+        assert!((1800..2200).contains(&ghosts), "{ghosts} ghosts out of {n}");
+        let l = random_look();
+        assert!(EYES.contains(&l["eyes"].as_str().unwrap()) && ACCESSORIES.contains(&l["accessory"].as_str().unwrap()));
+    }
 }

@@ -23,6 +23,9 @@ interface BufferLike { length: number; getLine(i: number): { translateToString(t
 const isRule = (l: string) => /^─{8,}/.test(l)
 const SPINNER = /^[✻✶✳✢✽·*∗]\s+(\S.*)$/
 const TOOL_CALL = /^(?:[A-Z][A-Za-z]+|[\w-]+ \(MCP\))(?:\(|$)/
+// Claude Code's collapsed tool groups: "Calling ghostteam 5 times… (ctrl+o to expand)", "Read 3 files (ctrl+o…)",
+// "Searched for 2 patterns". Their ⏺ blinks while running, so treating them as prose made the chat flicker.
+const TOOL_SUMMARY = /\(ctrl\+o to expand\)|^(?:Calling|Called|Reading|Read|Searching|Searched|Listing|Listed|Writing|Wrote|Running|Ran|Fetching|Fetched|Editing|Edited)\b.*\b\d+\s+(?:times?|files?|patterns?|directories|commands?|pages?|tools?)\b/
 
 export function readLive(buf: BufferLike, cols: number): Live {
   const out: Live = { text: null, verb: null, tokens: null }
@@ -55,7 +58,7 @@ export function readLive(buf: BufferLike, cols: number): Live {
   }
   if (j < 0) return out
   const first = region[j].slice(2)
-  if (TOOL_CALL.test(first)) return out // a tool call, not prose
+  if (TOOL_CALL.test(first) || TOOL_SUMMARY.test(first)) return out // a tool call, not prose
   const body: string[] = [first]
   for (let k = j + 1; k < region.length; k++) {
     const l = region[k]

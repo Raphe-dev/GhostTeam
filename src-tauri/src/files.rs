@@ -55,10 +55,12 @@ fn denied(p: &Path) -> bool {
         return true;
     }
     let Some(home) = dirs::home_dir().and_then(|h| h.canonicalize().ok()) else { return false };
-    // in ~/.claude only the login and settings (which can carry API keys in "env") are off-limits;
-    // skills, agents, commands, CLAUDE.md and history stay readable
-    let claude = home.join(".claude");
-    if p.starts_with(&claude) && (name.starts_with(".credentials") || (name.starts_with("settings") && ext == "json")) {
+    // in a Claude Code profile (~/.claude, ~/.claude-work…, or the one picked in GhostTeam) only the login
+    // and settings (which can carry API keys in "env") are off-limits; skills, agents, commands, CLAUDE.md
+    // and history stay readable
+    let profile_dir = p.strip_prefix(&home).ok().and_then(|r| r.components().next()).map(|c| c.as_os_str().to_string_lossy().starts_with(".claude")).unwrap_or(false)
+        || p.starts_with(crate::env::claude_home());
+    if profile_dir && (name.starts_with(".credentials") || name == ".claude.json" || (name.starts_with("settings") && ext == "json")) {
         return true;
     }
     [".ssh", ".aws", ".gnupg", ".config/gh", "Library/Keychains", ".claude.json"].iter().any(|d| p.starts_with(home.join(d)))

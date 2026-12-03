@@ -3,7 +3,10 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
 import { api, type FolderInfo } from '@/lib/api'
 import { useHive } from '@/stores/hive'
+import { useRoute } from 'vue-router'
+import { loadDraft, saveDraft } from '@/lib/drafts'
 import { modelShort } from '@/lib/format'
+import { canSpeak, canSpeakIn, downloadModel, initVoice, isVoiceOn, preparePocket, setVoiceOn, speech, startRecording, stopRecording, stopSpeaking, voice } from '@/lib/voice'
 
 const props = defineProps<{
   /** when set, the model / effort / folder chips are live controls for this bot */
@@ -16,6 +19,8 @@ const props = defineProps<{
   running?: boolean
   disabled?: boolean
   color?: string
+  /** where the unsent draft is kept (defaults to this page + bot) */
+  draftKey?: string
 }>()
 const emit = defineEmits<{ (e: 'send', text: string): void; (e: 'interrupt'): void }>()
 
@@ -121,6 +126,17 @@ const attachments = ref<{ path: string; dir: boolean }[]>([])
 const sel = ref(0)
 const dragging = ref(false)
 
+// unsent text survives navigating away (and restarts)
+const route = useRoute()
+const draftKey = computed(() => props.draftKey ?? `${route.path}|${props.bot ?? ''}`)
+watch(draftKey, (k, old) => {
+  if (old) saveDraft(old, text.value, attachments.value)
+  const d = loadDraft(k)
+  text.value = d.text
+  attachments.value = d.attachments
+}, { immediate: true })
+watch([text, attachments], () => saveDraft(draftKey.value, text.value, attachments.value), { deep: true })
+
 const SLASH = [
   ['/compact', 'Summarise the conversation to free context'], ['/clear', 'Start a fresh conversation'],
   ['/model', 'Switch model'], ['/context', 'Show context usage'], ['/cost', 'Show session cost'],
@@ -155,6 +171,7 @@ function submit() {
 }
 
 function onKey(e: KeyboardEvent) {
+  if (e.key === 'Escape' && listening.value) { finishListening(true); e.preventDefault(); return }
   if (suggestions.value.length) {
     if (e.key === 'ArrowDown') { sel.value = (sel.value + 1) % suggestions.value.length; e.preventDefault(); return }
     if (e.key === 'ArrowUp') { sel.value = (sel.value - 1 + suggestions.value.length) % suggestions.value.length; e.preventDefault(); return }
@@ -162,6 +179,7 @@ function onKey(e: KeyboardEvent) {
   }
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit() }
   if (e.key === 'Escape' && working.value) emit('interrupt')
+  else if (e.key === 'Escape' && voice.speaking) stopSpeaking()
 }
 
 async function attach() {
@@ -185,7 +203,58 @@ async function onDrop(e: DragEvent) {
   if (t) text.value += t
 }
 
-defineExpose({ focus: () => ta.value?.focus(), set: (t: string) => { text.value = t; nextTick(() => ta.value?.focus()) }, attach: (p: string[]) => attachments.value.push(...p.map(path => ({ path, dir: false }))) })
+// ── voice: 🎙 records and transcribes on this Mac; 🔊 reads replies aloud (and then spoken messages send themselves) ──
+const owner = computed(() => props.bot ?? 'composer')
+const listening = computed(() => voice.recording === owner.value)
+const voiceOn = computed(() => !!props.bot && isVoiceOn(props.bot))
+const micPanel = ref(false)
+/** first use of 🔊: the one-time voice download, with progress */
+const voicePanel = ref(false)
+/** macOS (or Windows) is blocking the mic: help the user allow it */
+const blockedPanel = ref(false)
+onMounted(() => { initVoice() })
+async function mic() {
+  if (voice.transcribing) return
+  if (listening.value) return finishListening()
+  if (!voice.ready) { micPanel.value = !micPanel.value; return }
+  blockedPanel.value = false
+  await startRecording(owner.value)
+  if (voice.error) { if (/microphone/i.test(voice.error)) blockedPanel.value = true; else note(voice.error) }
+}
+async function finishListening(cancel = false) {
+  const hints = ['GhostTeam', 'Orchestrator', 'Claude Code', 'bot', ...hive.bots.map(x => x.profile.name), ...hive.teams.map(t => t.name)].join(', ')
+  const said = (await stopRecording(cancel, hints)).trim()
+  if (voice.error) { note(voice.error); return }
+  if (cancel) return
+  if (voice.micBlocked) { blockedPanel.value = true; return }
+  if (!said) { note("Didn't catch that. Try again a little closer to the mic."); return }
+  text.value = text.value.trim() ? `${text.value.trim()} ${said}` : said
+  // in a voice conversation a spoken message goes straight out; otherwise it waits in the box to be checked
+  if (voiceOn.value) submit()
+  else nextTick(() => ta.value?.focus())
+}
+async function toggleVoice() {
+  if (!props.bot) return
+  const on = !voiceOn.value
+  setVoiceOn(props.bot, on)
+  if (!on) return note('Voice replies off')
+  if (!canSpeakIn(voice.lang)) {
+    // first use: fetch the voice (once), like the mic does for speech-to-text
+    voicePanel.value = true
+    await preparePocket(voice.lang)
+    voicePanel.value = false
+    if (speech.error) return note(speech.error)
+  }
+  note('Replies will be read aloud, with short updates while it works')
+}
+onUnmounted(() => { if (listening.value) stopRecording(true) })
+
+defineExpose({ focus: () => ta.value?.focus(), set: (t: string) => { text.value = t; nextTick(() => ta.value?.focus()) },
+  /** adds to what's already typed, cursor at the end */
+  append: (t: string) => {
+    text.value = text.value.trim() ? `${text.value.replace(/\s+$/, '')}\n\n${t}` : t
+    nextTick(() => { const el = ta.value; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); el.scrollTop = el.scrollHeight } })
+  }, attach: (p: string[]) => attachments.value.push(...p.map(path => ({ path, dir: false }))) })
 </script>
 
 <template>
@@ -361,6 +430,73 @@ defineExpose({ focus: () => ta.value?.focus(), set: (t: string) => { text.value 
           </div>
           <span v-else-if="model" class="pill !cursor-default">{{ modelShort(model) }}</span>
 
+          <!-- voice -->
+          <div v-if="bot && canSpeak && speech.available" class="relative">
+          <Transition name="pop">
+            <div v-if="voicePanel" class="absolute bottom-full right-0 mb-2 w-72 card glass p-3.5 z-30 text-[12px]">
+              <div class="font-medium text-[13px]">Getting the bot voice ready</div>
+              <div class="text-muted mt-1 leading-relaxed">A one-time download. The voice then runs on this computer, offline, and costs no Claude tokens.</div>
+              <div class="mt-3 h-1.5 rounded-full bg-panel-2 overflow-hidden">
+                <div class="h-full bg-accent transition-all" :style="{ width: (speech.installing ? 3 : speech.total ? Math.max(3, 100 * speech.got / speech.total) : 3) + '%' }" />
+              </div>
+              <div class="mt-1 text-muted tabular-nums">
+                {{ speech.installing ? 'Downloading Pocket TTS (8 MB)…' : speech.got ? `Voice model: ${Math.round(speech.got / 1e6)} of ~${Math.round(speech.total / 1e6)} MB` : 'Starting…' }}
+              </div>
+            </div>
+          </Transition>
+          <button class="round voice-btn" :class="{ on: voiceOn, talking: voice.speaking && voiceOn }"
+                  :title="voiceOn ? (voice.speaking ? 'Speaking… click to turn voice replies off' : 'Voice replies on: click to turn off') : 'Read replies aloud'"
+                  @click="voice.speaking && voiceOn ? stopSpeaking() : toggleVoice()">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M11 5 6 9H3v6h3l5 4V5z" />
+              <template v-if="voiceOn"><path d="M15.5 8.5a5 5 0 0 1 0 7" /><path d="M18.5 5.5a9 9 0 0 1 0 13" /></template>
+              <path v-else d="m16 9 5 6m0-6-5 6" />
+            </svg>
+          </button>
+          </div>
+          <div class="relative">
+            <button class="round mic-btn" :class="{ rec: listening, busy: voice.transcribing && !listening }" :disabled="voice.transcribing"
+                    :style="listening ? { boxShadow: `0 0 0 ${3 + voice.level * 9}px color-mix(in srgb, #e06c75 ${22 + voice.level * 30}%, transparent)` } : undefined"
+                    :title="listening ? 'Stop and transcribe (Esc cancels)' : voice.transcribing ? 'Transcribing…' : 'Speak your message'" @click="mic">
+              <span v-if="voice.transcribing && !listening" class="w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin" />
+              <span v-else-if="listening" class="inline-block w-2.5 h-2.5 rounded-[3px] bg-current" />
+              <svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+              </svg>
+            </button>
+            <!-- first use: the one-time speech model download -->
+            <Transition name="pop">
+              <div v-if="micPanel && !voice.ready" class="absolute bottom-full right-0 mb-2 w-72 card glass p-3.5 z-30 text-[12px]">
+                <div class="font-medium text-[13px]">Talk to your bots</div>
+                <div class="text-muted mt-1 leading-relaxed">Voice needs a speech model (190 MB, downloaded once). It runs on this Mac: nothing you say leaves it.</div>
+                <div v-if="voice.downloading" class="mt-3">
+                  <div class="h-1.5 rounded-full bg-panel-2 overflow-hidden"><div class="h-full bg-accent transition-all" :style="{ width: (voice.total ? (voice.downloaded / voice.total) * 100 : 0) + '%' }" /></div>
+                  <div class="mt-1 text-muted tabular-nums">{{ Math.round(voice.downloaded / 1e6) }} / {{ Math.round(voice.total / 1e6) }} MB</div>
+                </div>
+                <div v-if="voice.error" class="mt-2 text-bad">{{ voice.error }}</div>
+                <div class="mt-3 flex justify-end gap-2">
+                  <button class="btn btn-ghost !py-1" @click="micPanel = false">Not now</button>
+                  <button class="btn btn-primary !py-1" :disabled="voice.downloading" @click="downloadModel().then(() => { if (voice.ready) { micPanel = false; mic() } })">{{ voice.downloading ? 'Downloading…' : 'Download' }}</button>
+                </div>
+              </div>
+            </Transition>
+            <!-- the OS is blocking the mic (common for apps that aren't signed yet) -->
+            <Transition name="pop">
+              <div v-if="blockedPanel" class="absolute bottom-full right-0 mb-2 w-72 card glass p-3.5 z-30 text-[12px]">
+                <div class="font-medium text-[13px]">GhostTeam can't hear your mic</div>
+                <div class="text-muted mt-1 leading-relaxed">
+                  {{ hive.platform === 'windows' ? 'Windows' : 'macOS' }} is blocking microphone access. Open the settings, turn on <span class="text-fg">GhostTeam</span>, then try the mic again.
+                  <template v-if="hive.platform === 'macos'"> If it isn't in the list, press the mic once more so macOS asks.</template>
+                </div>
+                <div v-if="voice.error" class="mt-2 text-bad">{{ voice.error }}</div>
+                <div class="mt-3 flex justify-end gap-2">
+                  <button class="btn btn-ghost !py-1" @click="blockedPanel = false">Close</button>
+                  <button v-if="hive.platform !== 'linux'" class="btn btn-primary !py-1" @click="api.openMicSettings(); blockedPanel = false">Open microphone settings</button>
+                </div>
+              </div>
+            </Transition>
+          </div>
+
           <button v-if="working" class="round stop-btn" title="Interrupt (Esc)" @click="emit('interrupt')">
             <span class="inline-block w-2.5 h-2.5 rounded-[3px] bg-current" />
           </button>
@@ -404,6 +540,12 @@ defineExpose({ focus: () => ta.value?.focus(), set: (t: string) => { text.value 
 .box { transition: border-color .2s, box-shadow .2s; }
 /* focus: a soft accent ring around the whole box */
 .box:focus-within { border-color: color-mix(in srgb, var(--hv-accent) 28%, var(--hv-line-2)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--hv-accent) 7%, transparent); }
+.voice-btn, .mic-btn { color: var(--hv-muted); }
+.voice-btn:hover, .mic-btn:hover { color: var(--hv-fg); background: var(--hv-panel-2); }
+.voice-btn.on { color: var(--hv-accent); }
+.voice-btn.talking svg { animation: hv-breathe 1.2s ease-in-out infinite; }
+.mic-btn.rec { color: #fff; background: #e06c75; transition: box-shadow .08s linear; }
+.mic-btn.busy { color: var(--hv-accent); }
 .round { width: 32px; height: 32px; flex: none; border-radius: 999px; display: grid; place-items: center; transition: transform .12s, background .15s, color .15s, border-color .15s; }
 .plus { border: 1px solid var(--hv-line-2); color: var(--hv-fg-2); }
 .plus:hover, .plus.open { color: var(--hv-fg); background: var(--hv-panel-2); }

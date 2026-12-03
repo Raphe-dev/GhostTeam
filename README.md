@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src-tauri/icons/128x128@2x.png" width="112" alt="GhostTeam logo: a friendly gradient ghost" />
+  <img src="src-tauri/icons/icon.png" width="128" alt="GhostTeam logo: a friendly gradient ghost with two little ghost teammates peeking out behind it" />
 </p>
 
 <h1 align="center">GhostTeam</h1>
@@ -102,6 +102,26 @@ Every message re-reads the whole conversation, so long sessions get slower and u
 
 Talk to the Orchestrator like a group chat. Pick a team with the pills at the top and the conversation stays scoped to that team's bots, so your bakery's plans don't leak into your day job. Approval cards show exactly what a bot will be asked to do. Edit it, approve it, or deny it.
 
+### 🎙 Talk to your bots, out loud
+
+Press the mic, say what you want, and it's sent. Turn on 🔊 and the bot answers out loud. While it works, it gives short spoken updates ("Reading through the files", "Running a command"), so you can step away from the screen and still follow along. English and French both work, and the bot replies in the language you spoke.
+
+**All of it runs on your Mac.**
+- **Your voice** is turned into text by [whisper.cpp](https://github.com/ggerganov/whisper.cpp) in the app.
+- **The bots' voices** come from [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) by Kyutai: natural, neural voices that run on the CPU, faster than real time.
+
+No audio goes to any server, and **speaking costs zero Claude tokens.** The bot writes its reply once, as usual, and your Mac does the talking for free.
+
+While 🔊 is on, bots also **write for the ear**: short, conversational sentences, with no markdown, file paths or code read out. Anything you need to *see* (code, a command, a long list) goes at the end, below a line. The voice stops there, and the chat still shows everything. The bot gets this as a hidden note with each message, so your chat stays clean. You can turn it off in Settings.
+
+In **Settings › Voice** you can:
+- pick a female or male voice for each language, from about 20
+- set the speed (1.3× by default, because nobody likes a slow talker)
+- turn "write replies to be heard" on or off
+- remove the voices to free the disk space
+
+The one-time downloads are about 190 MB for speech-to-text, plus 8 MB for Pocket TTS and about 215 MB per language for its voices. They happen the first time you use the mic or 🔊.
+
 ### 🎨 Build-a-bot
 
 <p align="center"><img src="docs/screenshots/bot-editor.png" alt="The bot editor with ghost, round, boxy, capsule and cloud bodies" /></p>
@@ -130,23 +150,39 @@ GhostTeam is built to be trusted with your computer:
 - **You're in the loop.** Text only reaches a bot when *you* send it, or when you approve an Orchestrator request.
 - **Hands off your config.** Hooks, permissions and tools are added per session (`--settings`, `--mcp-config`). `~/.claude/settings.json` is never edited, and your Claude login is never read.
 - **History is read-only.** The Claude Code Manager only reads `~/.claude/projects`, and archiving makes copies.
-- **No telemetry.** Nothing phones home. The only network traffic is what *you* turn on: Claude Code itself, and ntfy if you enable it, which sends notification text to the ntfy server you choose.
+- **No telemetry.** Nothing phones home. The only network traffic is what *you* turn on: Claude Code itself; ntfy if you enable it, which sends notification text to the ntfy server you choose; and the one-time downloads of the voice models (from Hugging Face and Kyutai's GitHub releases) when you first use voice. The Pocket TTS download is checked against its published SHA-256 before it runs.
+- **Voice stays local.** Speech-to-text and the bots' voices run on your Mac. Nothing you say or hear leaves it.
 - **Locked-down app.** A strict content security policy. The app can only open files in your vault and your bots' folders, and credential folders like `~/.ssh` and `~/.aws` are always off-limits.
 
 ## Getting started
 
-**You need:** [Claude Code](https://code.claude.com/docs) installed and logged in, `git`, Node 20+, and Rust (stable).
+**You need:** [Claude Code](https://code.claude.com/docs) installed and logged in, `git`, Node 20+, Rust (stable), and `cmake` to build whisper.cpp (`brew install cmake`). Make sure `cargo` is on your `PATH` (rustup adds `. "$HOME/.cargo/env"` to your shell profile; open a new terminal after installing).
 
 ```bash
 npm install
 npm run app          # builds the Rust core and opens GhostTeam
 ```
 
-On first launch GhostTeam checks your setup, creates a vault (default `~/Documents/GhostTeam`) and hires a starter crew: **Orchestrator, Coder, Reviewer, Researcher and Ops**. Keep them, rename them, or fire them all and build your own.
+On first launch GhostTeam:
+- finds your Claude Code installs (pick one if you have several) and your Claude profiles, like a `claude-work` alias;
+- creates a vault (default `~/Documents/GhostTeam`);
+- starts you with one bot, the **Orchestrator**.
+
+Ask the Orchestrator to build the bots and teams you need, or create them yourself. It proposes them in a row you can approve in one click.
 
 > 💡 The first time a bot opens a new folder, Claude Code asks whether you trust it. Answer once in the bot's **Console** tab.
 
-**Platforms:** developed and tested on **macOS**. The core works on Windows and Linux, but a few niceties are macOS-only for now: the Open with IDE list, Chrome tab focusing and app icons.
+**Platforms:** developed and tested on **macOS**. The core works on Windows and Linux, but a few niceties are macOS-only for now: the Open with IDE list, Chrome tab focusing and app icons. Voice is built for all three, but has only been tried on macOS. Bot voices need a build of Pocket TTS for your computer: Apple Silicon or Intel Macs, x86-64 or ARM Linux, and x86-64 Windows.
+
+### Installing a release
+
+Grab the installer for your platform from [Releases](https://github.com/Raphe-dev/GhostTeam/releases).
+
+> **macOS:** releases aren't signed with an Apple Developer ID yet, so macOS may say GhostTeam "is damaged" or "can't be opened". Move it to Applications, then run this once in Terminal:
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/GhostTeam.app
+> ```
+> The first time you press the mic, macOS asks for microphone access. If you miss that prompt (or the mic hears nothing), GhostTeam tells you, and **Settings › Voice › Open microphone settings** takes you straight to the switch.
 
 ### Handy scripts
 
@@ -155,6 +191,7 @@ npm run dev                    # UI only, in your browser, with a demo crew (no 
 npm run typecheck
 cd src-tauri && cargo test --lib
 npx tauri build                # installers (signing needs your own certificates)
+node scripts/make-icon.mjs && npx tauri icon src-tauri/icons/source.png   # re-renders the app icon set (keep in sync with ui/src/components/GhostLogo.vue)
 node scripts/screenshots.mjs   # re-takes the README screenshots from the demo (with npm run dev running; ONLY=diff-panel for one)
 ```
 
@@ -184,6 +221,7 @@ Point a bot's **working folder** at a git repo to get live diffs. Its identity a
   - `mcp`: the Orchestrator's tools.
   - `orchestrator`: approvals.
   - `vault`, `git`, `attribution` (who changed what), `schedules`, `index` (the history indexer).
+  - `voice`: the mic and local speech-to-text (whisper.cpp, Metal). `tts`: runs Pocket TTS's standalone binary as one local server per language, on 127.0.0.1.
   - The app binary doubles as the hook forwarder and the MCP server, so there are no sidecars, curl or bash.
 - **`ui/`:** Vue 3, TypeScript, Tailwind v4 and Pinia. Design tokens are in `ui/src/styles/tokens.css`, the bot characters in `ui/src/components/BotCharacter.vue`.
 - **`templates/vault/`:** the starter vault and bot identities.
@@ -203,6 +241,7 @@ Point a bot's **working folder** at a git repo to get live diffs. Its identity a
 - the Claude Code Manager, with its ledger and archive
 - schedules and notifications
 - the Chrome activity panel
+- voice chat: local speech-to-text and local bot voices (Pocket TTS)
 
 **On the roadmap:**
 - per-task git worktrees
@@ -216,3 +255,5 @@ Contributions welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Found a security 
 ## License
 
 [GPL-3.0-or-later](LICENSE). You may use, modify, share and sell GhostTeam, but if you distribute it (modified or not) you must provide the full source under the same license. "Claude" and "Claude Code" are trademarks of Anthropic. GhostTeam is a community project and is not affiliated with Anthropic.
+
+Bot voices by [Kyutai's Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (MIT). Each built-in voice has its own license, listed on [kyutai/tts-voices](https://huggingface.co/kyutai/tts-voices). Speech-to-text by [whisper.cpp](https://github.com/ggerganov/whisper.cpp) (MIT) with OpenAI's Whisper model.

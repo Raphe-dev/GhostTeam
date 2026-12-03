@@ -13,6 +13,9 @@ pub mod session;
 pub mod state;
 pub mod usage;
 pub mod vault;
+pub mod voice;
+pub mod tts;
+pub mod limits;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -36,6 +39,8 @@ struct AppState {
     vault: Option<String>,
     ntfy_topic: Option<String>,
     claude_bin: Option<String>,
+    /// the Claude Code profile bots use (its config folder)
+    claude_home: String,
     hook_port: u16,
     statuses: Vec<state::BotStatus>,
     sessions: Vec<session::SessionInfo>,
@@ -93,7 +98,8 @@ fn get_state(hive: H) -> AppState {
     AppState {
         vault: hive.vault().ok().map(|p| p.to_string_lossy().to_string()),
         ntfy_topic: cfg.ntfy_topic,
-        claude_bin: hive.claude_bin.clone(),
+        claude_bin: hive.claude_bin.read().clone(),
+        claude_home: env::claude_home().to_string_lossy().to_string(),
         hook_port: *hive.hook_port.read(),
         statuses: hive.status.lock().values().cloned().collect(),
         sessions: hive.sessions.lock().values().map(|s| s.info()).collect(),
@@ -106,8 +112,123 @@ fn get_state(hive: H) -> AppState {
 
 #[tauri::command]
 async fn env_check(hive: H<'_>) -> R<Vec<env::Check>> {
-    let (p, c) = (hive.env_path.clone(), hive.claude_bin.clone());
+    let (p, c) = (hive.env_path.clone(), hive.claude_bin.read().clone());
     tauri::async_runtime::spawn_blocking(move || env::env_check(&p, &c)).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn claude_installs(hive: H<'_>) -> R<Vec<env::ClaudeInstall>> {
+    let p = hive.env_path.clone();
+    tauri::async_runtime::spawn_blocking(move || env::find_all_claude(&p)).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_claude_bin(hive: H, path: String) -> R<()> {
+    if !std::path::Path::new(&path).is_file() {
+        return Err(format!("Not a file: {path}"));
+    }
+    *hive.claude_bin.write() = Some(path.clone());
+    hive.config.write().claude_bin = Some(path);
+    hive.save_config()
+}
+
+// ───────────────────────────── voice ─────────────────────────────
+
+#[tauri::command]
+fn voice_status() -> voice::Status {
+    voice::status()
+}
+
+#[tauri::command]
+async fn voice_download(hive: H<'_>) -> R<()> {
+    let app = hive.app.clone();
+    tauri::async_runtime::spawn_blocking(move || voice::download(app)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn voice_start(hive: H<'_>) -> R<()> {
+    let app = hive.app.clone();
+    tauri::async_runtime::spawn_blocking(move || voice::start(app)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn voice_stop(cancel: bool, hints: Option<String>) -> R<voice::Heard> {
+    tauri::async_runtime::spawn_blocking(move || voice::stop(cancel, hints.as_deref().unwrap_or(""))).await.map_err(|e| e.to_string())?
+}
+
+// Natural bot voices (Pocket TTS, local)
+
+#[tauri::command]
+fn tts_status() -> tts::Status {
+    tts::status()
+}
+
+/// Voice model download progress as `tts-progress` events: (lang, bytes so far, about how many).
+fn progress(app: &tauri::AppHandle, lang: &str) -> impl Fn(u64, u64) {
+    let (app, lang) = (app.clone(), lang.to_string());
+    move |got, total| {
+        let _ = tauri::Emitter::emit(&app, "tts-progress", (&lang, got, total));
+    }
+}
+
+#[tauri::command]
+async fn tts_install() -> R<()> {
+    tauri::async_runtime::spawn_blocking(tts::install).await.map_err(|e| e.to_string())?
+}
+
+/// Starts (and the first time downloads) the voice model for a language, so the first reply isn't slow.
+#[tauri::command]
+async fn tts_prepare(hive: H<'_>, lang: String) -> R<()> {
+    let app = hive.app.clone();
+    tauri::async_runtime::spawn_blocking(move || tts::ensure(&lang, &progress(&app, &lang)).map(|_| ())).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn tts_speak(hive: H<'_>, text: String, lang: String, voice: Option<String>) -> R<tauri::ipc::Response> {
+    let app = hive.app.clone();
+    let wav = tauri::async_runtime::spawn_blocking(move || tts::speak(&text, &lang, voice.as_deref(), &progress(&app, &lang))).await.map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(wav))
+}
+
+/// Bots whose replies are read aloud: their prompts get a note to write for listening.
+#[tauri::command]
+fn limits_state(hive: H) -> (bool, Vec<limits::LimitHit>) {
+    (limits::auto_on(&hive), limits::current())
+}
+
+#[tauri::command]
+fn set_auto_continue(hive: H, on: bool) -> R<()> {
+    limits::set_auto(&hive, on)
+}
+
+#[tauri::command]
+fn set_spoken_bots(bots: Vec<String>) {
+    hooks::set_spoken_bots(bots)
+}
+
+#[tauri::command]
+async fn tts_remove() -> R<()> {
+    tauri::async_runtime::spawn_blocking(tts::remove).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn open_mic_settings() -> R<()> {
+    voice::open_mic_settings()
+}
+
+#[tauri::command]
+fn claude_profiles() -> Vec<env::ClaudeProfile> {
+    env::find_profiles()
+}
+
+/// Picks the Claude Code profile bots use. Running sessions keep theirs; new ones use this.
+#[tauri::command]
+fn set_claude_profile(hive: H, dir: String) -> R<()> {
+    let d = env::known_profile(&dir).ok_or("Unknown Claude Code profile")?;
+    let is_default = d.canonicalize().ok() == env::default_claude_home().canonicalize().ok();
+    env::set_claude_home(if is_default { None } else { Some(d.clone()) });
+    hive.config.write().claude_config_dir = if is_default { None } else { Some(d.to_string_lossy().to_string()) };
+    hive.save_config()
 }
 
 #[tauri::command]
@@ -147,6 +268,27 @@ fn list_bots(hive: H) -> R<Vec<vault::Bot>> {
     Ok(vault::list_bots(&hive.vault()?))
 }
 
+/// Stops the bot if it's running, then moves its folder to Archive/Bots/ (nothing is erased).
+#[tauri::command]
+fn delete_bot(hive: H, id: String) -> R<String> {
+    vault::check_bot_id(&id)?;
+    let v = hive.vault()?;
+    let bot = vault::read_bot(&v, &id)?;
+    if bot.profile.orchestrator {
+        return Err("The Orchestrator can't be deleted: it's the bot that's always there.".into());
+    }
+    let running = hive.sessions.lock().remove(&id);
+    if let Some(s) = running {
+        s.kill();
+    }
+    let rel = vault::archive_bot(&v, &id)?;
+    let _ = std::fs::remove_file(session::record_path(&v, &id));
+    hive.status.lock().remove(&id);
+    hive.emit("bots-changed", ());
+    hive.push_feed("system", None, format!("Deleted {} {}", bot.profile.avatar, bot.profile.name), Some(format!("Its memory and reports were moved to {rel}")), None);
+    Ok(rel)
+}
+
 #[tauri::command]
 fn save_bot(hive: H, id: String, profile: vault::BotProfile, description: String, claude_md: Option<String>) -> R<vault::Bot> {
     vault::check_bot_id(&id)?;
@@ -155,6 +297,13 @@ fn save_bot(hive: H, id: String, profile: vault::BotProfile, description: String
     if !dir.join("Bot.md").exists() {
         return Err(format!("No bot {id}"));
     }
+    // the name is only a display label: the folder (the bot's id, memory, sessions) keeps its original name
+    let mut profile = profile;
+    profile.name = profile.name.trim().to_string();
+    if profile.name.is_empty() {
+        profile.name = id.clone();
+    }
+    vault::check_name_free(&v, &profile.name, Some(&id))?;
     std::fs::write(dir.join("Bot.md"), vault::render_bot_md(&profile, &description)).map_err(|e| e.to_string())?;
     if let Some(md) = claude_md {
         std::fs::write(dir.join("CLAUDE.md"), md).map_err(|e| e.to_string())?;
@@ -172,6 +321,7 @@ fn create_bot(hive: H, profile: vault::BotProfile, description: String, claude_m
     if v.join("Bots").join(&profile.name).exists() {
         return Err(format!("A bot named {} already exists", profile.name));
     }
+    vault::check_name_free(&v, &profile.name, None)?;
     let md = vault::render_bot_md(&profile, &description);
     vault::write_bot(&v, &profile.name, &md, &claude_md, false)?;
     hive.emit("bots-changed", ());
@@ -448,8 +598,32 @@ struct CcIndex {
     took_ms: i64,
 }
 
+/// The projects folder of a profile the Manager is looking at: the app's own unless another known one is given.
+/// `Some(dir)` in the result means it's another profile (read-only view: no bots, archive or ledger).
+fn viewed_profile(profile: Option<String>) -> R<(PathBuf, bool)> {
+    match profile.filter(|p| !p.is_empty()) {
+        Some(p) => {
+            let dir = env::known_profile(&p).ok_or("Unknown Claude Code profile")?;
+            let other = dir.canonicalize().ok() != env::claude_home().canonicalize().ok();
+            Ok((dir, other))
+        }
+        None => Ok((env::claude_home(), false)),
+    }
+}
+
 #[tauri::command]
-async fn cc_index(hive: H<'_>) -> R<CcIndex> {
+async fn cc_index(hive: H<'_>, profile: Option<String>) -> R<CcIndex> {
+    let (profile_dir, other) = viewed_profile(profile)?;
+    if other {
+        // another profile, just for a look: its own history only
+        return tauri::async_runtime::spawn_blocking(move || {
+            let t = now_ms();
+            let sessions = index::index(&profile_dir.join("projects"), &HashMap::new(), None);
+            CcIndex { sessions, cleanup_days: index::cleanup_period_days(&profile_dir), took_ms: now_ms() - t }
+        })
+        .await
+        .map_err(|e| e.to_string());
+    }
     let mut bots: HashMap<String, String> = HashMap::new();
     if let Ok(v) = hive.vault() {
         if let Ok(rd) = std::fs::read_dir(v.join(".ghostteam/sessions")) {
@@ -467,7 +641,7 @@ async fn cc_index(hive: H<'_>) -> R<CcIndex> {
     tauri::async_runtime::spawn_blocking(move || {
         let t = now_ms();
         let archive = vault.as_ref().map(|v| v.join(".ghostteam/archive"));
-        let mut sessions = index::index(&bots, archive.as_deref());
+        let mut sessions = index::index(&profile_dir.join("projects"), &bots, archive.as_deref());
         if let Some(v) = &vault {
             for s in sessions.iter_mut().filter(|s| !s.gone) {
                 s.archived = archive_state(v, Path::new(&s.path));
@@ -475,19 +649,20 @@ async fn cc_index(hive: H<'_>) -> R<CcIndex> {
             // metrics outlive Claude Code's cleanup: kept in the vault, so they're backed up with it
             sessions = index::with_ledger(sessions, &v.join(".ghostteam/history.json"));
         }
-        CcIndex { sessions, cleanup_days: index::cleanup_period_days(), took_ms: now_ms() - t }
+        CcIndex { sessions, cleanup_days: index::cleanup_period_days(&profile_dir), took_ms: now_ms() - t }
     })
     .await
     .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn cc_search(hive: H<'_>, query: String) -> R<Vec<index::SearchHit>> {
-    let archive = hive.vault().ok().map(|v| v.join(".ghostteam/archive"));
-    tauri::async_runtime::spawn_blocking(move || index::search(&query, archive.as_deref())).await.map_err(|e| e.to_string())
+async fn cc_search(hive: H<'_>, query: String, profile: Option<String>) -> R<Vec<index::SearchHit>> {
+    let (profile_dir, other) = viewed_profile(profile)?;
+    let archive = if other { None } else { hive.vault().ok().map(|v| v.join(".ghostteam/archive")) };
+    tauri::async_runtime::spawn_blocking(move || index::search(&profile_dir.join("projects"), &query, archive.as_deref())).await.map_err(|e| e.to_string())
 }
 
-/// A transcript in Claude Code's history, or (read-only uses) its copy in GhostTeam's archive.
+/// A transcript in the app profile's Claude Code history.
 fn ensure_cc_path(path: &str) -> R<PathBuf> {
     let p = PathBuf::from(path);
     if !p.starts_with(session::projects_dir()) || p.extension().map(|e| e != "jsonl").unwrap_or(true) || path.contains("..") {
@@ -495,8 +670,16 @@ fn ensure_cc_path(path: &str) -> R<PathBuf> {
     }
     Ok(p)
 }
+/// A transcript in any known profile's history (for reading only).
+fn ensure_any_profile_path(path: &str) -> R<PathBuf> {
+    let p = PathBuf::from(path);
+    let ok = p.extension().map(|e| e == "jsonl").unwrap_or(false)
+        && !path.contains("..")
+        && env::find_profiles().iter().any(|pr| p.starts_with(Path::new(&pr.dir).join("projects")));
+    if ok { Ok(p) } else { Err("Not a Claude Code transcript".into()) }
+}
 fn ensure_readable_transcript(hive: &Hive, path: &str) -> R<PathBuf> {
-    if let Ok(p) = ensure_cc_path(path) {
+    if let Ok(p) = ensure_cc_path(path).or_else(|_| ensure_any_profile_path(path)) {
         return Ok(p);
     }
     let p = PathBuf::from(path);
@@ -647,12 +830,13 @@ pub fn run() {
             hooks::start_server(hive.clone());
             files::scope_assets(&hive);
             start_watcher(hive.clone());
+            tts::stop_leftovers();
             app.manage(hive);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            get_state, env_check, set_vault, set_ntfy, test_notification,
-            list_bots, save_bot, create_bot, starter_templates,
+            get_state, env_check, claude_installs, set_claude_bin, claude_profiles, set_claude_profile, voice_status, voice_download, voice_start, voice_stop, open_mic_settings, tts_status, tts_install, tts_prepare, tts_speak, tts_remove, set_spoken_bots, limits_state, set_auto_continue, set_vault, set_ntfy, test_notification,
+            list_bots, save_bot, create_bot, delete_bot, starter_templates,
             fs_list, fs_read, files::open_path, open_with, list_editors, git_attribution, focus_chrome_tab, usage_state, usage_probe, usage_set_limits, folder_info, answer_prompt, start_bot, start_resume, stop_session, kill_session, write_pty, resize_pty, pty_snapshot, send_prompt, read_transcript,
             vault_tree, read_file, write_file, vault_abs, import_files, list_reports,
             list_schedules, create_schedule, schedule_prompt,
@@ -670,6 +854,7 @@ pub fn run() {
                         s.kill();
                     }
                 }
+                tts::stop_all();
             }
         });
 }

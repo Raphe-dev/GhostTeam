@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LimitNotice from '@/components/LimitNotice.vue'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useHive } from '@/stores/hive'
@@ -143,8 +144,9 @@ const st = computed(() => (orch.value ? hive.statuses[orch.value.id] : undefined
       <div v-if="orch" class="px-3 pb-2">
         <div class="max-w-[820px] mx-auto">
           <div v-if="err" class="mb-2 text-bad text-[12px]">{{ err }}</div>
-          <Composer :bot="orch.id" :status="hive.statusOf(orch.id)" :running="!!hive.sessions[orch.id]?.alive" :model="orch.profile.model" :color="orch.profile.color"
-            :placeholder="selTeam ? `Message the ${selTeam.name} team via ${orch.profile.name}…` : `Message the team via ${orch.profile.name}…`" @send="send" @interrupt="api.writePty(orch.id, '\x1b')" />
+          <LimitNotice :bot="orch.id" />
+          <Composer :bot="orch.id" :status="hive.statusOf(orch.id)" :running="!!hive.sessions[orch.id]?.alive" :model="orch.profile.model" :color="orch.profile.color" :draft-key="`team|${sel}`"
+            :placeholder="selTeam ? `Message the ${selTeam.name} team via ${orch.profile.name}…` : `Message the team via ${orch.profile.name}…`" @send="send" @interrupt="hive.interrupt(orch.id)" />
         </div>
       </div>
     </section>
@@ -167,7 +169,7 @@ const st = computed(() => (orch.value ? hive.statuses[orch.value.id] : undefined
           <div class="min-w-0 flex-1">
             <div class="text-[12.5px] font-medium">{{ b.profile.name }}</div>
             <div v-if="hive.statusOf(b.id) === 'working'" class="text-[11px] hv-shimmer truncate">{{ hive.statuses[b.id]?.detail || 'Working…' }}</div>
-            <StatusPill v-else :status="hive.statusOf(b.id)" />
+            <StatusPill v-else :status="hive.shownStatus(b.id)" />
           </div>
         </button>
       </div>

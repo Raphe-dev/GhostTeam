@@ -5,8 +5,15 @@ import { useHive } from '@/stores/hive'
 import BotAvatar from './BotAvatar.vue'
 import { ago } from '@/lib/format'
 import { highlightLines } from '@/lib/highlight'
+import { askMessage, refBlock, refLabel, type CodeRef } from '@/lib/codeAsk'
 
 const props = defineProps<{ cwd: string; visible?: boolean; focus?: string | null; summary?: string }>()
+const emit = defineEmits<{
+  /** send this message to the bot now */
+  (e: 'ask', message: string): void
+  /** put this text in the chat box, to write more */
+  (e: 'quote', text: string): void
+}>()
 const st = ref<GitStatus | null>(null)
 const sel = ref<string | null>(null)
 const diff = ref('')
@@ -238,6 +245,87 @@ async function scrollToChange() {
   const first = el.querySelector('[data-changed]') as HTMLElement | null
   el.scrollTop = first ? Math.max(0, first.offsetTop - 60) : 0
 }
+// ── select code, then "Chat about this" ──
+const ask = ref<null | { ref: CodeRef; x: number; y: number; open: boolean; text: string }>(null)
+const askInput = ref<HTMLTextAreaElement>()
+const MAX_LINES = 200
+
+function onSelect() {
+  // let the selection settle (a click inside the selection clears it a tick later)
+  setTimeout(() => {
+    const s = window.getSelection()
+    const el = scroller.value
+    if (!s || s.isCollapsed || !el || !st.value || !sel.value || !el.contains(s.anchorNode) || !el.contains(s.focusNode)) {
+      if (!ask.value?.open) ask.value = null
+      return
+    }
+    const r = selectionRef(s)
+    if (!r) return
+    const box = s.getRangeAt(0).getBoundingClientRect()
+    const x = Math.min(window.innerWidth - 170, Math.max(170, box.left + box.width / 2))
+    const y = Math.min(window.innerHeight - 140, box.bottom + 8)
+    ask.value = { ref: r, x, y, open: false, text: '' }
+  })
+}
+
+function selectionRef(s: Selection): CodeRef | null {
+  const at = (n: Node | null) => (n instanceof Element ? n : n?.parentElement)?.closest('[data-row],[data-line]') as HTMLElement | null
+  const a = at(s.anchorNode), b = at(s.focusNode)
+  if (!a || !b) return null
+  const root = st.value!.root
+  // relative when the bot works at the repo root, else the full path so it can't be misread
+  const path = props.cwd.replace(/\/$/, '') === root ? sel.value! : `${root}/${sel.value}`
+  if (mode.value === 'code') {
+    let [from, to] = [Number(a.dataset.line), Number(b.dataset.line)].sort((x, y) => x - y)
+    to = Math.min(to, from + MAX_LINES - 1)
+    const lines = code.value?.text.split('\n') ?? []
+    return { path, from, to, snippet: lines.slice(from - 1, to).join('\n'), kind: 'code' }
+  }
+  let [i, j] = [Number(a.dataset.row), Number(b.dataset.row)].sort((x, y) => x - y)
+  j = Math.min(j, i + MAX_LINES - 1)
+  const picked = rows.value.slice(i, j + 1).filter(r => r.t !== '@')
+  if (!picked.length) return null
+  const nums = picked.map(r => r.b).filter((n): n is number => !!n)
+  const old = !nums.length
+  const used = old ? picked.map(r => r.a).filter((n): n is number => !!n) : nums
+  return {
+    path, kind: 'diff', old, around: !old && picked.some(r => r.t === '-'),
+    from: Math.min(...used), to: Math.max(...used),
+    snippet: picked.map(r => (r.t === ' ' ? ' ' : r.t) + r.s).join('\n'),
+  }
+}
+
+async function openAsk() {
+  if (!ask.value) return
+  ask.value.open = true
+  await nextTick()
+  askInput.value?.focus()
+}
+function sendAsk() {
+  const a = ask.value
+  if (!a || !a.text.trim()) return
+  emit('ask', askMessage(a.ref, a.text))
+  closeAsk()
+}
+function quoteAsk() {
+  if (!ask.value) return
+  emit('quote', refBlock(ask.value.ref) + '\n\n')
+  closeAsk()
+}
+function closeAsk() { ask.value = null; window.getSelection()?.removeAllRanges() }
+function onAskKey(e: KeyboardEvent) {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendAsk() }
+  if (e.key === 'Escape') { e.preventDefault(); closeAsk() }
+}
+// the selection's position goes stale once the code scrolls or another file opens
+watch([sel, mode], () => (ask.value = null))
+function onScroll() { if (ask.value && !ask.value.open) ask.value = null }
+function onDocDown(e: MouseEvent) {
+  if (ask.value?.open && !(e.target as HTMLElement).closest('.ask-pop')) ask.value = null
+}
+onMounted(() => document.addEventListener('mousedown', onDocDown))
+onUnmounted(() => document.removeEventListener('mousedown', onDocDown))
+
 const statusColor: Record<string, string> = { modified: '#e5c07b', added: '#98c379', untracked: '#98c379', deleted: '#e06c75', renamed: '#61afef' }
 </script>
 
@@ -334,9 +422,9 @@ const statusColor: Record<string, string> = { modified: '#e5c07b', added: '#98c3
           </div>
         </div>
 
-        <div ref="scroller" class="flex-1 overflow-auto font-mono text-[11.5px] leading-[1.6] selectable">
+        <div ref="scroller" class="flex-1 overflow-auto font-mono text-[11.5px] leading-[1.6] selectable" @mouseup="onSelect" @keyup.shift="onSelect" @scroll.passive="onScroll">
           <template v-if="mode === 'diff'">
-            <div v-for="(r, i) in rows" :key="i" class="flex whitespace-pre" :class="{
+            <div v-for="(r, i) in rows" :key="i" :data-row="i" class="flex whitespace-pre" :class="{
               'bg-[#98c37914]': r.t === '+', 'bg-[#e06c7514]': r.t === '-', 'bg-panel-2 text-info': r.t === '@' }">
               <span class="w-10 shrink-0 text-right pr-2 text-muted/70 select-none">{{ r.a ?? '' }}</span>
               <span class="w-10 shrink-0 text-right pr-2 text-muted/70 select-none">{{ r.b ?? '' }}</span>
@@ -347,7 +435,7 @@ const statusColor: Record<string, string> = { modified: '#e5c07b', added: '#98c3
           <template v-else>
             <div v-if="codeErr" class="p-6 text-center font-sans text-[12.5px] text-muted">{{ codeErr }}</div>
             <div v-else-if="!code" class="p-4 font-sans text-muted text-[12px]">Opening…</div>
-            <div v-for="(l, i) in code?.lines ?? []" v-else :key="i" class="cl" :data-changed="marks.added.has(i + 1) || marks.removedBefore.has(i + 1) ? '' : undefined"
+            <div v-for="(l, i) in code?.lines ?? []" v-else :key="i" :data-line="i + 1" class="cl" :data-changed="marks.added.has(i + 1) || marks.removedBefore.has(i + 1) ? '' : undefined"
                  :class="{ add: marks.added.has(i + 1), del: marks.removedBefore.has(i + 1) }"
                  :title="marks.removedBefore.has(i + 1) ? `${marks.removedBefore.get(i + 1)} line(s) removed above` : undefined">
               <span class="ln">{{ i + 1 }}</span><span class="tx" v-html="l || ' '" />
@@ -373,6 +461,27 @@ const statusColor: Record<string, string> = { modified: '#e5c07b', added: '#98c3
         </div>
       </div>
     </template>
+
+    <!-- "Chat about this", under the selection -->
+    <Teleport to="body">
+      <Transition name="ask">
+        <div v-if="ask" class="ask-pop" :style="{ left: ask.x + 'px', top: ask.y + 'px' }" @mousedown.stop>
+          <button v-if="!ask.open" class="ask-btn" @mousedown.prevent @click="openAsk">
+            <span>💬</span> Chat about this <span class="text-muted font-normal">· {{ ask.ref.from === ask.ref.to ? `L${ask.ref.from}` : `L${ask.ref.from}–${ask.ref.to}` }}</span>
+          </button>
+          <div v-else class="ask-card card glass">
+            <div class="text-[11px] text-muted truncate font-mono" v-text="refLabel(ask.ref).replaceAll('`', '')" />
+            <textarea ref="askInput" v-model="ask.text" rows="2" class="input !text-[12.5px] resize-none mt-1.5" placeholder="What should change here?  (Enter to send)" @keydown="onAskKey" />
+            <div class="flex items-center gap-2 mt-2">
+              <button class="text-[11.5px] text-muted hover:text-fg" title="Put this code in the chat box, to write a longer message" @click="quoteAsk">Add to message</button>
+              <div class="flex-1" />
+              <button class="btn btn-ghost !py-0.5 text-[12px]" @click="closeAsk">Cancel</button>
+              <button class="btn btn-primary !py-0.5 text-[12px]" :disabled="!ask.text.trim()" @click="sendAsk">Send</button>
+            </div>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
   </div>
 </template>
 
@@ -407,6 +516,13 @@ const statusColor: Record<string, string> = { modified: '#e5c07b', added: '#98c3
 .ln { width: 3.2em; flex: none; text-align: right; padding-right: 12px; color: var(--hv-muted); opacity: .6; user-select: none; }
 .cl.add .ln { color: #98c379; opacity: .9; }
 .tx { padding-right: 12px; }
+.ask-pop { position: fixed; z-index: 70; transform: translateX(-50%); }
+.ask-btn { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap;
+  background: var(--hv-panel); border: 1px solid var(--hv-line-2); color: var(--hv-fg); box-shadow: 0 6px 20px rgba(0, 0, 0, .22); transition: transform .12s, border-color .15s; }
+.ask-btn:hover { transform: translateY(-1px); border-color: color-mix(in srgb, var(--hv-accent) 60%, var(--hv-line-2)); }
+.ask-card { width: 320px; padding: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, .28); }
+.ask-enter-active { transition: opacity .12s, transform .16s cubic-bezier(.3, 1.4, .5, 1); }
+.ask-enter-from { opacity: 0; transform: translate(-50%, -4px) scale(.96); }
 </style>
 <style>
 .hv-resizing, .hv-resizing * { cursor: row-resize !important; user-select: none !important; }

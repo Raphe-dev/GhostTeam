@@ -182,7 +182,7 @@ static WINDOWS: parking_lot::Mutex<Option<HashMap<String, ContextWindow>>> = par
 /// The auto-compact window for a bot's model, read with Claude Code's own `/context` in a hidden session.
 /// Cached for a few hours per model and folder (project settings can change it); `force` re-checks.
 pub fn context_window(hive: &Hive, bot: &str, force: bool) -> Result<ContextWindow, String> {
-    let claude = hive.claude_bin.clone().ok_or("Claude Code CLI not found")?;
+    let claude = hive.claude_bin.read().clone().ok_or("Claude Code CLI not found")?;
     let vault = hive.vault()?;
     let b = crate::vault::read_bot(&vault, bot)?;
     let model = b.profile.model.clone().filter(|m| !m.is_empty() && m != "default").unwrap_or_default();
@@ -207,7 +207,7 @@ pub fn context_window(hive: &Hive, bot: &str, force: bool) -> Result<ContextWind
 /// "Check now": opens a throwaway interactive Claude Code session in a hidden terminal, runs its
 /// `/usage` command (no model call, no transcript), and returns what it drew for the UI to read.
 pub fn probe(hive: &Hive) -> Result<String, String> {
-    let claude = hive.claude_bin.clone().ok_or("Claude Code CLI not found")?;
+    let claude = hive.claude_bin.read().clone().ok_or("Claude Code CLI not found")?;
     let vault = hive.vault()?;
     // a folder Claude Code already trusts (a bot's), so no safety prompt
     let cwd = crate::vault::list_bots(&vault).into_iter().find(|b| b.has_session).map(|b| b.resolved_cwd).filter(|d| std::path::Path::new(d).is_dir()).unwrap_or_else(|| vault.to_string_lossy().to_string());
@@ -382,8 +382,7 @@ pub fn run_statusline() {
 }
 
 fn user_statusline() -> Option<String> {
-    let home = dirs::home_dir()?;
-    let s = std::fs::read_to_string(home.join(".claude").join("settings.json")).ok()?;
+    let s = std::fs::read_to_string(crate::env::claude_home().join("settings.json")).ok()?;
     let v: Value = serde_json::from_str(&s).ok()?;
     let c = v["statusLine"]["command"].as_str()?.trim().to_string();
     (!c.is_empty() && !c.contains(" statusline")).then_some(c)

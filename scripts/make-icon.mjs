@@ -1,53 +1,96 @@
-// Renders the GhostTeam app icon (a gradient ghost on a dark rounded square) to a 1024px PNG, no dependencies.
-// Usage: node scripts/make-icon.mjs src-tauri/icons/source.png && npx tauri icon src-tauri/icons/source.png
-import { deflateSync } from 'node:zlib'
-import { writeFileSync } from 'node:fs'
-const S = 1024, px = Buffer.alloc(S * S * 4)
-const lerp = (a, b, t) => a + (b - a) * t
-const stops = [[198, 120, 221], [97, 175, 239], [152, 195, 121]]
-const grad = t => { t = Math.min(1, Math.max(0, t)); const i = t < 0.55 ? 0 : 1, f = i ? (t - 0.55) / 0.45 : t / 0.55; return stops[i].map((c, k) => lerp(c, stops[i + 1][k], f)) }
-// all shapes in a 0..100 box, like the in-app logo (GhostLogo.vue)
-const ghost = (x, y) => {
-  if (x < 17 || x > 83 || y < 15) return false
-  if (y < 48) return Math.hypot(x - 50, y - 48) <= 33
-  // wavy hem: five scallops between x=17 and x=83
-  const hem = 85.5 + 5 * Math.cos(((x - 17) / 11) * Math.PI)
-  return y <= hem
-}
-const ellipse = (x, y, cx, cy, rx, ry) => ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1
-// smile: an arc from 50° to 130° below its centre, with round ends
-const SA = [50, 130].map(d => [50 + 12.5 * Math.cos(d * Math.PI / 180), 52 + 12.5 * Math.sin(d * Math.PI / 180)])
-const smile = (x, y) => {
-  const a = Math.atan2(y - 52, x - 50) * 180 / Math.PI
-  if (a >= 50 && a <= 130 && Math.abs(Math.hypot(x - 50, y - 52) - 12.5) < 1.9) return true
-  return SA.some(([px, py]) => Math.hypot(x - px, y - py) < 1.9)
-}
-const SS = 3 // supersampling for smooth edges
-for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
-  const i = (y * S + x) * 4, cx = S / 2, cy = S / 2
-  const rx = Math.max(Math.abs(x - cx) - 380, 0), ry = Math.max(Math.abs(y - cy) - 380, 0)
-  if (Math.hypot(rx, ry) > 112) continue
-  let acc = [0, 0, 0]
-  for (let sy = 0; sy < SS; sy++) for (let sx = 0; sx < SS; sx++) {
-    // map the icon so the ghost fills ~70% of it, a touch above centre
-    const u = ((x + (sx + 0.5) / SS) / S) * 100, v = ((y + (sy + 0.5) / SS) / S) * 100
-    const gx = (u - 50) / 0.72 + 50, gy = (v - 52) / 0.72 + 52
-    let c = [16, 16, 26]
-    const glow = Math.max(0, 1 - Math.hypot(gx - 50, gy - 55) / 60)
-    c = c.map((k, j) => k + glow * 22 * [1.2, 0.9, 1.6][j])
-    if (ghost(gx, gy)) {
-      c = grad((gx + gy) / 200 * 1.1 - 0.05)
-      if (ellipse(gx, gy, 38, 48, 6.5, 8.5) || ellipse(gx, gy, 62, 48, 6.5, 8.5) || smile(gx, gy)) c = [21, 21, 31]
-      if (ellipse(gx, gy, 40, 45, 2.2, 2.2) || ellipse(gx, gy, 64, 45, 2.2, 2.2)) c = [240, 240, 250]
-    }
-    acc = acc.map((k, j) => k + c[j])
-  }
-  px[i] = acc[0] / (SS * SS); px[i + 1] = acc[1] / (SS * SS); px[i + 2] = acc[2] / (SS * SS); px[i + 3] = 255
-}
-const raw = Buffer.alloc((S * 4 + 1) * S)
-for (let y = 0; y < S; y++) { raw[y * (S * 4 + 1)] = 0; px.copy(raw, y * (S * 4 + 1) + 1, y * S * 4, (y + 1) * S * 4) }
-const crcT = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0 })
-const crc = b => { let c = 0xffffffff; for (const v of b) c = crcT[(c ^ v) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0 }
-const chunk = (t, d) => { const l = Buffer.alloc(4); l.writeUInt32BE(d.length); const td = Buffer.concat([Buffer.from(t), d]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([l, td, c]) }
-const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(S, 0); ihdr.writeUInt32BE(S, 4); ihdr[8] = 8; ihdr[9] = 6
-writeFileSync(process.argv[2] ?? 'icon.png', Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]))
+// Renders the GhostTeam app icon: a big gradient ghost with two smaller ghosts peeking out behind it,
+// on a dark rounded tile (macOS icon grid: 824px tile inside a 1024px canvas).
+// The ghost artwork matches the in-app logo (ui/src/components/GhostLogo.vue); keep them in sync.
+//
+// Usage: node scripts/make-icon.mjs [out.png] && npx tauri icon src-tauri/icons/source.png
+// Needs Google Chrome installed (used headless to rasterise the SVG). Set CHROME=/path/to/chrome to override.
+import { writeFileSync, mkdtempSync, existsSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+
+const out = resolve(process.argv[2] ?? 'src-tauri/icons/source.png')
+
+// One ghost in a 0..100 box (x 17..83, y 15..~90)
+const GHOST = 'M17 48 A33 33 0 0 1 83 48 V85 Q77.5 94 71.5 86.5 Q66 79 60.5 86.5 Q55 94 50 86.5 Q45 79 39.5 86.5 Q34 94 28.5 86.5 Q23 79 17 85 Z'
+const MAIN = 'translate(50 26) scale(.9) translate(-50 -15)'
+const LEFT = 'translate(19 17) rotate(-10) scale(.47) translate(-50 -15)'
+const RIGHT = 'translate(81 17) rotate(10) scale(.47) translate(-50 -15)'
+
+const face = (smile = true) => `
+    <ellipse cx="38" cy="48" rx="6.5" ry="8.5" fill="#15151f"/>
+    <ellipse cx="62" cy="48" rx="6.5" ry="8.5" fill="#15151f"/>
+    <circle cx="40" cy="45" r="2.2" fill="#fff" opacity=".92"/>
+    <circle cx="64" cy="45" r="2.2" fill="#fff" opacity=".92"/>${smile ? `
+    <path d="M44 62 Q50 67 56 62" fill="none" stroke="#15151f" stroke-width="3.5" stroke-linecap="round"/>` : ''}`
+
+const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#22223a"/><stop offset="1" stop-color="#0c0c15"/>
+    </linearGradient>
+    <radialGradient id="glow" cx=".5" cy=".55" r=".5">
+      <stop offset="0" stop-color="#6d6af0" stop-opacity=".38"/><stop offset="1" stop-color="#6d6af0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".16"/><stop offset=".5" stop-color="#fff" stop-opacity=".03"/><stop offset="1" stop-color="#fff" stop-opacity=".06"/>
+    </linearGradient>
+    <linearGradient id="g-main" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#c678dd"/><stop offset=".55" stop-color="#61afef"/><stop offset="1" stop-color="#98c379"/>
+    </linearGradient>
+    <linearGradient id="g-left" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d48ee8"/><stop offset="1" stop-color="#8a63d2"/>
+    </linearGradient>
+    <linearGradient id="g-right" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#b3dc8f"/><stop offset="1" stop-color="#4aa9b8"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".35"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <path id="ghost" d="${GHOST}"/>
+    <clipPath id="main-clip"><use href="#ghost" transform="${MAIN}"/></clipPath>
+    <mask id="cut" maskUnits="userSpaceOnUse" x="-20" y="-20" width="140" height="140">
+      <rect x="-20" y="-20" width="140" height="140" fill="#fff"/>
+      <use href="#ghost" transform="${MAIN}" fill="#000" stroke="#000" stroke-width="6" stroke-linejoin="round"/>
+    </mask>
+    <filter id="drop" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000" flood-opacity=".45"/>
+    </filter>
+    <filter id="soft"><feGaussianBlur stdDeviation="2.2"/></filter>
+  </defs>
+
+  <g filter="url(#drop)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)"/>
+  </g>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#glow)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+
+  <g transform="translate(512 520) scale(6.9) translate(-50 -53)">
+    <ellipse cx="50" cy="98" rx="27" ry="3.2" fill="#000" opacity=".35" filter="url(#soft)"/>
+    <g mask="url(#cut)" opacity=".92">
+      <g transform="${LEFT}"><use href="#ghost" fill="url(#g-left)"/>${face(false)}</g>
+      <g transform="${RIGHT}"><use href="#ghost" fill="url(#g-right)"/>${face(false)}</g>
+    </g>
+    <g transform="${MAIN}">
+      <use href="#ghost" fill="url(#g-main)"/>
+      <ellipse cx="38" cy="28" rx="16" ry="9" fill="url(#sheen)" transform="rotate(-25 38 28)" clip-path="url(#main-clip)" opacity=".7"/>
+      ${face(true)}
+    </g>
+  </g>
+</svg>`
+
+const chrome = process.env.CHROME ?? [
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+].find(existsSync)
+if (!chrome) throw new Error('Google Chrome not found; set CHROME=/path/to/chrome')
+
+const dir = mkdtempSync(join(tmpdir(), 'ghostteam-icon-'))
+writeFileSync(join(dir, 'icon.svg'), svg)
+writeFileSync(join(dir, 'icon.html'), `<!doctype html><style>html,body{margin:0;background:transparent}svg{display:block}</style>${svg}`)
+execFileSync(chrome, [
+  '--headless=new', '--disable-gpu', '--hide-scrollbars', '--force-device-scale-factor=1',
+  '--default-background-color=00000000', '--window-size=1024,1024',
+  `--screenshot=${out}`, `file://${join(dir, 'icon.html')}`,
+], { stdio: 'ignore' })
+console.log(`wrote ${out} (svg: ${join(dir, 'icon.svg')})`)

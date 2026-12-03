@@ -22,7 +22,7 @@ const hive = useHive()
 const b = computed(() => (props.bot ? hive.botById(props.bot) : undefined))
 const color = computed(() => props.color || b.value?.profile.color || '#C678DD')
 const look = computed(() => normalizeLook(props.look ?? (b.value?.profile as any)?.character, b.value?.profile.name ?? props.name ?? props.avatar ?? 'bot'))
-const status = computed(() => props.status ?? (props.bot ? hive.statusOf(props.bot) : 'idle'))
+const status = computed(() => props.status ?? (props.bot ? hive.shownStatus(props.bot) : 'idle'))
 const mood = computed<Mood>(() => props.mood ?? (props.still ? 'idle' : moodFor(status.value, props.bot ? hive.statuses[props.bot]?.tool : null, props.bot ? hive.celebrating[props.bot] : false)))
 const s = computed(() => props.size ?? 36)
 </script>

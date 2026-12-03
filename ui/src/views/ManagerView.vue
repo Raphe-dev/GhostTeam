@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, markRaw, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { api, type CcSession, type SearchHit } from '@/lib/api'
+import { api, type CcSession, type ClaudeProfile, type SearchHit } from '@/lib/api'
 import { useHive } from '@/stores/hive'
 import { Transcript } from '@/lib/transcript'
 import StatTile from '@/components/StatTile.vue'
@@ -36,9 +36,16 @@ const viewerTick = ref(0)
 const resumed = ref<string | null>(null)
 const toast = ref('')
 
+// another Claude Code profile, just for a look: reset to the app's own whenever you come back here
+const profiles = ref<ClaudeProfile[]>([])
+const viewProfile = ref<string | null>(null)
+const otherProfile = computed(() => !!viewProfile.value && !profiles.value.find(p => p.dir === viewProfile.value)?.active)
+api.claudeProfiles().then(p => (profiles.value = p)).catch(() => {})
+watch(viewProfile, () => { project.value = null; viewing.value = null; hits.value = null; sessions.value = []; load(); if (q.value) fullSearch() })
+
 async function load() {
   loading.value = true
-  const r = await api.ccIndex().catch(() => null)
+  const r = await api.ccIndex(viewProfile.value).catch(() => null)
   if (r) { sessions.value = r.sessions; cleanupDays.value = r.cleanup_days; tookMs.value = r.took_ms }
   loading.value = false
 }
@@ -183,7 +190,7 @@ const hitFor = (id: string) => hits.value?.find(h => h.id === id)
 async function fullSearch() {
   if (q.value.trim().length < 2) { hits.value = null; return }
   searching.value = true
-  hits.value = await api.ccSearch(q.value).catch(() => [])
+  hits.value = await api.ccSearch(q.value, viewProfile.value).catch(() => [])
   searching.value = false
 }
 watch(q, v => { if (!v.trim()) hits.value = null })
@@ -237,6 +244,9 @@ const botOf = (s: CcSession) => (s.bot ? hive.botById(s.bot) : undefined)
         </div>
         <div class="flex-1" />
         <template v-if="tabView === 'history'">
+        <select v-if="profiles.length > 1" v-model="viewProfile" class="input !w-auto !py-1 !text-[12px]" title="Claude Code profile">
+          <option v-for="p in profiles" :key="p.dir" :value="p.active ? null : p.dir">{{ p.name }}{{ p.active ? ' (GhostTeam)' : '' }}</option>
+        </select>
         <div v-if="project" class="chip !py-1">📁 {{ projectName(project) }} <button class="ml-1" @click="project = null">✕</button></div>
         <div class="flex p-0.5 rounded-lg border border-line bg-panel">
           <button v-for="p in [7, 30, 90, 0] as const" :key="p" class="px-3 py-1 rounded-md text-[12px]" :class="period === p ? 'bg-panel-2 text-fg shadow-sm' : 'text-muted'" @click="period = p">{{ p ? `${p}d` : 'All' }}</button>
@@ -249,7 +259,11 @@ const botOf = (s: CcSession) => (s.bot ? hive.botById(s.bot) : undefined)
 
       <div v-else-if="loading && !sessions.length" class="py-24 grid place-items-center"><ThinkingOrb :size="44" /><div class="hv-shimmer mt-4">Indexing your Claude Code history…</div></div>
       <template v-else>
-        <div v-if="atRisk.length" class="mt-5 card px-4 py-3 flex items-center gap-3 border-warn/40">
+        <div v-if="otherProfile" class="mt-5 card px-4 py-2.5 flex items-center gap-3 text-[12.5px] text-muted">
+          <span>👀</span> Viewing the <span class="font-medium text-fg">{{ profiles.find(p => p.dir === viewProfile)?.name }}</span> profile, read-only. Resume and archive work in GhostTeam's own profile.
+          <button class="btn !py-0.5 ml-auto" @click="viewProfile = null">Back to mine</button>
+        </div>
+        <div v-else-if="atRisk.length" class="mt-5 card px-4 py-3 flex items-center gap-3 border-warn/40">
           <span class="text-xl">⏳</span>
           <div class="flex-1 text-[12.5px]">
             <span class="font-medium text-warn">{{ atRisk.length }} session{{ atRisk.length > 1 ? 's' : '' }}</span>
@@ -258,7 +272,7 @@ const botOf = (s: CcSession) => (s.bot ? hive.botById(s.bot) : undefined)
           </div>
           <button class="btn" :disabled="archiving > 0" @click="archive(atRisk)">{{ archiving ? `Archiving… ${archiving} left` : 'Archive copies now' }}</button>
         </div>
-        <div v-else-if="safeCount" class="mt-5 card px-4 py-2.5 flex items-center gap-3 text-[12.5px] text-muted">
+        <div v-else-if="safeCount && !otherProfile" class="mt-5 card px-4 py-2.5 flex items-center gap-3 text-[12.5px] text-muted">
           <span class="text-ok">✓</span> All {{ safeCount }} sessions near Claude Code's {{ cleanupDays }}-day cleanup are archived in <span class="font-mono">.ghostteam/archive</span>.
         </div>
         <div v-if="goneCount" class="mt-3 text-[11.5px] text-muted">
@@ -373,9 +387,9 @@ const botOf = (s: CcSession) => (s.bot ? hive.botById(s.bot) : undefined)
               <div class="text-[11px] text-muted font-mono truncate">{{ viewing.project }} · {{ viewing.id }}</div>
             </div>
             <span v-if="viewing.gone" class="text-[11.5px] text-muted mr-1">Archived copy · Claude Code deleted the original</span>
-            <button v-if="!viewing.gone" class="btn btn-primary !py-1" @click="resume(viewing)">▶ Resume</button>
+            <button v-if="!viewing.gone && !otherProfile" class="btn btn-primary !py-1" @click="resume(viewing)">▶ Resume</button>
             <button class="btn !py-1" @click="exportIt(viewing)">Export to vault</button>
-            <button v-if="!viewing.gone" class="btn !py-1" @click="archive([viewing])">{{ viewing.archived === 'yes' ? '🗄 Archived ✓' : viewing.archived === 'stale' ? 'Update archive' : 'Archive raw' }}</button>
+            <button v-if="!viewing.gone && !otherProfile" class="btn !py-1" @click="archive([viewing])">{{ viewing.archived === 'yes' ? '🗄 Archived ✓' : viewing.archived === 'stale' ? 'Update archive' : 'Archive raw' }}</button>
             <button class="btn btn-ghost !px-2" @click="viewing = null">✕</button>
           </div>
           <div class="flex-1 min-h-0">
