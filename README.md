@@ -10,6 +10,12 @@
 </p>
 
 <p align="center">
+  <a href="https://raphe-dev.github.io/GhostTeam/"><b>🌐 Website</b></a> ·
+  <a href="https://github.com/Raphe-dev/GhostTeam/releases/latest"><b>⬇️ Download</b></a> ·
+  <a href="#getting-started"><b>🚀 Get started</b></a>
+</p>
+
+<p align="center">
   <img src="docs/screenshots/mission-control.png" alt="Mission Control: three teams of bots, who's working, who needs you, approvals and reports" />
 </p>
 
